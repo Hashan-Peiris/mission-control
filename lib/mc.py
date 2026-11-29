@@ -4487,6 +4487,7 @@ footer{color:var(--faint);font-size:12px;margin-top:18px;line-height:1.7}svg.sp{
 .pst{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;color:var(--mut)}.pend.warn .pst{color:var(--amb)}.pend.bad .pst{color:var(--red)}
 .pend.warn .bub{border-color:color-mix(in srgb,var(--amb) 60%,transparent)}.pend.bad .bub{border-color:color-mix(in srgb,var(--red) 60%,transparent)}
 .pdot{width:7px;height:7px;border-radius:50%;background:var(--c-you);animation:mcpulse .9s ease-in-out infinite alternate}@keyframes mcpulse{from{opacity:.25}to{opacity:1}}@media (prefers-reduced-motion:reduce){.pdot{animation:none}}
+.pclr{margin-left:auto;padding:0 0 0 10px;border:0;background:none;color:var(--mut);font:inherit;font-size:11.5px;text-decoration:underline;text-underline-offset:2px;cursor:pointer}.pclr:hover{color:var(--fg)}
 .pendrows .row{margin:10px 0}.pendrows:empty{display:none}
 .tw{text-decoration:underline dotted;text-decoration-thickness:1.5px;text-underline-offset:3px;text-decoration-color:color-mix(in srgb,currentColor 50%,transparent);cursor:help;border-radius:3px}
 .tw:hover,.tw:focus-visible{background:color-mix(in srgb,var(--c-you) 16%,transparent);outline:none}.tw.warn{text-decoration-color:var(--amb)}.tw.wait{text-decoration-style:dashed}
@@ -4933,7 +4934,9 @@ function now(){return Date.now()/1000;}
 function load(){try{items=(JSON.parse(localStorage.getItem(lk())||'[]')||[]).filter(function(p){return p&&p.x&&p.st==='sent'&&now()-p.e<43200;});}catch(e){items=[];}}
 function save(){try{var a=items.filter(function(p){return p.st==='sent';}).slice(-20);if(a.length)localStorage.setItem(lk(),JSON.stringify(a));else localStorage.removeItem(lk());}catch(e){}}
 function norm(t){return String(t||'').toLowerCase().replace(/[^a-z0-9]+/g,'');}
-function same(a,b){a=norm(a);b=norm(b);var n=Math.min(a.length,b.length,160);return n>0&&a.slice(0,n)===b.slice(0,n);}
+function raw(t){return String(t||'').replace(/\s+/g,' ').trim();}
+// letters and digits decide; a message with none of them ("?", "...") has to match exactly
+function same(a,b){var x=norm(a),y=norm(b),n=Math.min(x.length,y.length,160);if(!x||!y)return !!raw(a)&&raw(a)===raw(b);return x.slice(0,n)===y.slice(0,n);}
 function esc(t){return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 function hm(e){return new Date(e*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});}
 function fire(){save();subs.forEach(function(f){try{f();}catch(e){}});}
@@ -4946,7 +4949,10 @@ var ST={sending:['','<span class="pdot"></span>Sending…'],sent:['','✓ Sent '
  failed:['bad','Not sent · your text is still in the box']};
 function row(p){var st=ST[p.st]||ST.sent,x=p.x.length>1500?p.x.slice(0,1500)+'…':p.x;
  return '<div class="row r-user pend '+st[0]+'"><div class="bub"><div class="mh"><span class="who">You</span><span class="tm">'+hm(p.e)+'</span></div>'+
-  '<div class="mb pw">'+esc(x)+'</div><div class="pst">'+st[1]+(p.st==='sent'?hm(p.t||p.e)+' · in the agent’s terminal, not yet in its log':'')+'</div></div></div>';}
+  '<div class="mb pw">'+esc(x)+'</div><div class="pst">'+st[1]+(p.st==='sent'?hm(p.t||p.e)+' · in the agent’s terminal, not yet in its log':'')+
+  (p.st==='sending'?'':'<button type="button" class="pclr" data-pid="'+p.id+'" title="Remove this greyed copy (the message itself is not affected)">Remove</button>')+'</div></div></div>';}
+document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('.pclr');if(!b)return;var id=b.getAttribute('data-pid');
+ items=items.filter(function(p){return p.id!==id;});fire();});
 function paint(){   // the session page: under the latest words, just above the send box
  var box=document.getElementById('sendbox');if(!box||document.getElementById('list'))return;
  var j=document.getElementById('mc-lastyou');if(j){try{var o=JSON.parse(j.textContent);if(o&&o.e){var n0=items.length;seen([o]);if(items.length!==n0)return;}}catch(e){}}
