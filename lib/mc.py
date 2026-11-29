@@ -70,6 +70,11 @@ CFG = {
     "stall": env("STALL_MIN", 30),
     "low_eff": env("LOW_EFF", 0.25),
     "pending_h": env("PENDING_HOURS", 6.0),
+    # "No real progress" shows after this many hours without a finished job, a milestone done or a criterion met
+    "progress_h": env("PROGRESS_HOURS", 12.0),
+    # hosts that should stay full (e.g. a free machine you want busy at all times), and how full counts as full
+    "keep_full": [x for x in re.split(r"[\s,]+", os.environ.get("KEEP_FULL", "").lower()) if x],
+    "keep_full_pct": env("KEEP_FULL_PCT", 90),
     "ntfy_topic": env("NTFY_TOPIC", ""),
     "ntfy_server": env("NTFY_SERVER", "https://ntfy.sh").rstrip("/"),
     "digest_hour": env("DIGEST_HOUR", 8),
@@ -1112,6 +1117,13 @@ def cmd_contract_edit(key, req):
         elif op == "tell":
             agent_msg = CT.protocol_text(raw, (snap.get("goal") or {}).get("cwd") or "")
             msg = "Told the agent how to ask"
+        elif op in ("ms_setup", "ms_setup_sent"):   # the Progress card's button: ask for a milestone list (no contract change)
+            pst = progress_state(key)
+            if op == "ms_setup_sent":
+                pst["setup"] = time.time()
+                progress_save(key, pst)
+                return out(True, "Recorded.")
+            return out(True, "Asked the agent to keep a milestone list; it shows on the Progress card once written.", MS_REQUEST)
         else:
             return out(False, "Unknown change.")
     except ValueError as e:
@@ -1194,6 +1206,8 @@ def clears_text(key, hours):
         "agent": "Goes away when an agent runs in the session again.",
         "tmux": "Goes away when the tmux session is back.",
         "quota": "Goes away when the quota window resets.",
+        "progress": "Goes away when a job of this session finishes cleanly, a milestone is marked done, a criterion is met, or one of its jobs is running.",
+        "full": "Goes away when the machine is busy again (above KEEP_FULL_PCT of its cores).",
         "catchup": "Goes away when the older logs are read.",
         "stale": "Goes away when fresh data arrives.",
         "conn": "Goes away when the connection is back.",
@@ -1782,7 +1796,8 @@ def goal_doc(goal):
     reqs = [dict(r, cwd=c) for c, lst in (doc.get("requests") or {}).items() if c in cwds for r in lst]
     answers = [dict(r, cwd=c) for c, lst in (doc.get("answers") or {}).items() if c in cwds for r in lst]
     gloss = [dict(e, cwd=c) for c, v in (doc.get("glossary") or {}).items() if c in cwds for e in ((v or {}).get("entries") or [])]
-    return {"glossary": gloss, "ok": doc.get("ok", False), "tmux": goal.get("tm") or {}, "sessions": sessions, "goal_db": doc.get("goal_db"),
+    ms = next((dict(v, cwd=c) for c in cwds for v in [(doc.get("milestones") or {}).get(c)] if v), None)
+    return {"glossary": gloss, "milestones": ms, "ok": doc.get("ok", False), "tmux": goal.get("tm") or {}, "sessions": sessions, "goal_db": doc.get("goal_db"),
             "node": doc.get("node"), "params": params, "decisions": dec, "git": git, "goal_cwds": cwds,
             "elapsed_s": doc.get("elapsed_s", 0), "specs": specs, "requests": reqs, "answers": answers, "storage": stor}
 
@@ -2592,6 +2607,149 @@ def terms_html(s):
     return "".join(o)
 
 
+# ---------------------------------------------------------------- real progress and milestones
+# "Is anything actually getting done?" answered from evidence rather than from what the agents say: a job of this session
+# that finished cleanly in Slurm, a milestone the agent marked done in .mc/milestones.json, or an acceptance criterion
+# that came to be met. Kept in state/progress/<session>.json, so older events outlive Slurm's accounting window.
+MS_STATUS = {"done": "done", "complete": "done", "completed": "done", "finished": "done", "doing": "doing", "in progress": "doing",
+             "in_progress": "doing", "active": "doing", "running": "doing", "todo": "todo", "to do": "todo", "pending": "todo",
+             "planned": "todo", "blocked": "blocked", "stuck": "blocked", "waiting": "blocked"}
+MS_CLS = {"done": ("done", "✓"), "doing": ("prog", "▶"), "todo": ("pend", "○"), "blocked": ("blk", "!")}
+MS_REQUEST = ("[mission control] Request from the user: keep a simple milestone list in .mc/milestones.json in your working folder, "
+              "so mission control can show progress at a glance.\n"
+              "1. Cover the whole goal in 4 to 8 milestones, in order and in plain words, including the ones already done.\n"
+              "2. Format: {\"updated\": \"<ISO time>\", \"milestones\": [{\"id\": \"M1\", \"title\": \"...\", \"status\": \"done|doing|todo|blocked\", "
+              "\"evidence\": \"job id or file that proves it\", \"done_at\": \"<ISO time or empty>\"}]}\n"
+              "3. Mark a milestone done only with evidence, keep the ids stable, and update the file whenever a status changes.\n"
+              "4. Add one line about this file to AGENTS.md in your working folder, so it survives compactions.\nThen carry on with your work.")
+
+
+def progress_state(gkey):
+    return rjson(os.path.join(STATE, "progress", gkey + ".json"), {}) or {}
+
+
+def progress_save(gkey, st):
+    os.makedirs(os.path.join(STATE, "progress"), exist_ok=True)
+    wjson(os.path.join(STATE, "progress", gkey + ".json"), st)
+
+
+def own_jobs(clusters, my_dirs):
+    """This session's Slurm jobs, told apart by the folder they were started from: (queued or running now, from accounting)."""
+    def inside(wd):
+        wd = str(wd or "").rstrip("/")
+        return bool(wd) and any(wd == c or wd.startswith(c + "/") for c in my_dirs)
+    now, acct = [], []
+    for c in clusters:
+        now += [dict(j, _cl=c["name"]) for j in c.get("jobs") or [] if inside(j.get("WorkDir"))]
+        acct += [dict(a, _cl=c["name"]) for a in c.get("acct") or [] if "." not in str(a.get("JobID") or "") and inside(a.get("WorkDir"))]
+    return now, acct
+
+
+def keep_full_flags(shared):
+    """Machines you want full at all times (KEEP_FULL): amber once both the last minute and the last 15 minutes ran below
+    KEEP_FULL_PCT of their cores, so a run that just ended while the next one starts doesn't count."""
+    fl = Flags()
+    for h in CFG["keep_full"]:
+        doc = ((shared.get("nodes") or {}).get(h) or {}).get("doc") or {}
+        node = doc.get("node") or {}
+        ncpu, ld = node.get("ncpu") or 0, node.get("load") or []
+        if not doc.get("ok") or not ncpu or not ld:
+            continue
+        l1, l15 = float(ld[0]), float(ld[2] if len(ld) > 2 else ld[0])
+        thr = CFG["keep_full_pct"] / 100.0
+        if l1 / ncpu < thr and l15 / ncpu < thr:
+            fl.add("full:" + h, "amber", "compute", "%s is only %d%% busy (about %d of %d cores)" % (h, l1 / ncpu * 100, round(l1), ncpu),
+                   "Load %.0f over the last minute and %.0f over 15 minutes, as of %s. You want it kept full (KEEP_FULL)." % (
+                       l1, l15, hm(doc.get("generated")) if doc.get("generated") else "the last check"),
+                   "Ask the agent that runs work there to fill it.")
+    return fl.items
+
+
+def progress_report(gkey, flags, my_dirs, clusters, agent_msgs, crit_rows, ndoc, paused, agent_up, shared, gnode):
+    st = progress_state(gkey)
+    first = st.setdefault("first", NOW)
+    ev = {e["k"]: e for e in st.get("events") or [] if e.get("k")}
+    now_jobs, acct = own_jobs(clusters, my_dirs)
+    for a in acct:   # finished cleanly: COMPLETED with exit 0 after at least 10 minutes (quick probes and tests don't count)
+        end, el = iso_epoch(a.get("End")), float(a.get("ElapsedRaw") or 0)
+        if (a.get("State") or "").split()[:1] != ["COMPLETED"] or (a.get("ExitCode") or "0:0") != "0:0" or el < 600 or not end:
+            continue
+        k = "job:%s:%s" % (a["_cl"], a.get("JobID"))
+        ev.setdefault(k, {"k": k, "t": end, "kind": "job", "short": "job %s finished" % a.get("JobID"),
+                          "text": "Job %s (%s) finished cleanly on %s after %s" % (a.get("JobID"), trunc(a.get("JobName"), 48), a["_cl"], dur(el))})
+    msd = (ndoc or {}).get("milestones") or {}
+    if st.get("ms_v") != 2:   # the first version took done_at on first sight, and agents stamp the time they wrote the list
+        st.pop("ms", None)
+        ev = {k: e for k, e in ev.items() if e.get("kind") != "milestone"}
+        st["ms_v"] = 2
+    known = st.get("ms")   # None until the list is first seen: milestones already done then get no time (no false "progress")
+    seen, items = dict(known or {}), []
+    for i, m in enumerate(msd.get("items") or []):
+        mid = m.get("id") or "M%d" % (i + 1)
+        status = MS_STATUS.get(str(m.get("status") or "").strip().lower(), "todo")
+        prev, t = seen.get(mid) or {}, None
+        if status == "done":
+            if prev.get("status") == "done":
+                t = prev.get("t")
+            elif known is not None:   # done since the last look (or added as done later): its done_at, else now
+                de = iso_epoch(m.get("done_at")) if m.get("done_at") else None
+                t = min(de, NOW) if de else NOW
+            if t:
+                ev["ms:" + mid] = {"k": "ms:" + mid, "t": t, "kind": "milestone", "short": "%s done" % mid,
+                                   "text": "Milestone %s done: %s" % (mid, m.get("title") or "")}
+        seen[mid] = {"status": status, "t": t}
+        items.append(dict(m, id=mid, status=status))
+    if msd.get("items") is not None:
+        st["ms"] = seen
+    for r in crit_rows:
+        if r.get("status") == "met" and r.get("metric"):
+            k = "crit:" + r["metric"]
+            ev.setdefault(k, {"k": k, "t": r.get("when") or NOW, "kind": "criterion", "short": "criterion met",
+                              "text": "Criterion met: %s (%s)" % (trunc(r.get("text"), 80), r.get("latest"))})
+    events = sorted(ev.values(), key=lambda e: e.get("t") or 0, reverse=True)[:40]
+    st["events"] = events
+    last = events[0] if events else None
+    since = (last or {}).get("t") or first
+    msgs = sum(1 for m in agent_msgs if (m.get("e") or 0) > since)
+    calls = 0
+    hist = []
+    for line in (rd(os.path.join(STATE, "history", gkey + ".jsonl"), "") or "").splitlines()[-2000:]:
+        try:
+            hist.append(json.loads(line))
+        except ValueError:
+            pass
+    if hist:
+        then = next((h for h in hist if h.get("t", 0) >= since), None)
+        if then is not None:
+            calls = max(0, int(hist[-1].get("calls") or 0) - int(then.get("calls") or 0))
+    running = [j for j in now_jobs if j.get("State") == "RUNNING"]
+    queued = [j for j in now_jobs if j.get("State") == "PENDING"]
+    longest = max([slurm_secs(j.get("TimeUsed")) for j in running] or [0])
+    recent = " ".join((m.get("x") or "") for m in agent_msgs if NOW - (m.get("e") or 0) < 86400).lower()
+    hosts = []   # other machines this agent talked about in the last day (e.g. a free machine it runs work on directly)
+    for h, nd in (shared.get("nodes") or {}).items():
+        node = ((nd or {}).get("doc") or {}).get("node") or {}
+        if h != gnode and node.get("ncpu") and re.search(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(h.lower()), recent):
+            hosts.append({"name": h, "busy": round(float((node.get("load") or [0])[0]) / node["ncpu"], 2), "ncpu": node["ncpu"]})
+    quiet_h = (NOW - since) / 3600.0
+    busy_elsewhere = [h for h in hosts if h["busy"] >= 0.25]
+    if quiet_h >= CFG["progress_h"] and agent_up and not paused and (msgs or calls) and not running and not busy_elsewhere:
+        flags.add("progress:none", "amber", "goal", "No real progress in %d h" % quiet_h,
+                  "No job of this session finished, no milestone was marked done and no criterion was met since %s%s, while the "
+                  "agent sent %d message%s and made %d tool call%s. None of its jobs is running in Slurm%s." % (
+                      hm(since), "" if last else " (when mission control started looking)", msgs, "" if msgs == 1 else "s", calls,
+                      "" if calls == 1 else "s", (" (%d queued)" % len(queued)) if queued else ""),
+                  "Ask the agent what is blocking it, or look at its queued jobs.")
+    progress_save(gkey, st)
+    done = sum(1 for m in items if m["status"] == "done")
+    return {"last": last, "events": events[:12], "first": first, "since": since, "msgs": msgs, "calls": calls, "quiet_h": round(quiet_h, 1),
+            "running": len(running), "queued": len(queued), "held": sum(1 for j in queued if "Held" in str(j.get("Reason") or "")),
+            "longest": longest, "hosts": hosts, "setup": st.get("setup"),
+            "milestones": {"items": items, "done": done, "total": len(items), "now": next((m.get("title") for m in items if m["status"] == "doing"), ""),
+                           "blocked": sum(1 for m in items if m["status"] == "blocked"), "updated": msd.get("updated"), "mtime": msd.get("mtime"),
+                           "error": msd.get("error"), "cwd": msd.get("cwd")} if msd else None}
+
+
 def analyze_goal(gdesc, shared):
     flags = Flags()
     gname, gkey, gnode = gdesc["name"], gdesc["key"], gdesc["node"]
@@ -2604,6 +2762,8 @@ def analyze_goal(gdesc, shared):
     for f in shared["conn_flags"]:
         if f.get("node") and f["node"] != gnode:
             continue
+        flags.items.append(dict(f))
+    for f in shared.get("full_flags") or []:
         flags.items.append(dict(f))
     ndoc = goal_doc(gdesc)  # this goal's data from its node
     local = None
@@ -2704,7 +2864,23 @@ def analyze_goal(gdesc, shared):
     if warn_m:
         flags.add("goal:tuiwarn", "info", "goal", "Codex shows %s warning(s) in the session" % warn_m.group(1),
                   "Press F2 in the tmux session to read it, or mctl peek %s." % gkey)
-    if main and last_act and not paused and not m and not sleep_until and not pw and not (busy and NOW - last_act < 6 * 3600):
+    # Codex waiting on a long background command (often a script watching its jobs): fine while its jobs are queued or running
+    my_dirs = (shared.get("goal_dirs") or {}).get(gkey) or []
+    own_now = own_jobs(clusters, my_dirs)[0]
+    bgm = re.search(r"Waiting for background terminal \((?:(\d+)h )?(\d+)m", "\n".join(tail[-16:])) if busy else None
+    bgwait = None
+    if bgm and main and not paused and not m:
+        mins = int(bgm.group(1) or 0) * 60 + int(bgm.group(2))
+        nr = sum(1 for j in own_now if j.get("State") == "RUNNING")
+        bgwait = {"min": mins, "running": nr, "queued": len(own_now) - nr}
+        if own_now:
+            flags.add("goal:bgwait", "info", "goal", "Agent is waiting on a background command while its jobs run or queue (%s)" % dur(mins * 60),
+                      "%d of its jobs running, %d queued in Slurm. It carries on when the command returns." % (nr, len(own_now) - nr))
+        elif mins >= 3 * CFG["stall"]:
+            flags.add("goal:bgwait", "amber", "goal", "Agent has waited on a background command for %s" % dur(mins * 60),
+                      "None of its jobs is running or queued in Slurm, so it may be waiting on something that won't come.",
+                      "mctl peek %s to see what it is waiting for." % gkey)
+    if main and last_act and not paused and not m and not sleep_until and not pw and not bgm and not (busy and NOW - last_act < 6 * 3600):
         idle_min = (NOW - last_act) / 60
         if idle_min > 3 * CFG["stall"]:
             flags.add("goal:stalled", "red", "goal", "Main agent silent for %d min" % idle_min,
@@ -2783,7 +2959,6 @@ def analyze_goal(gdesc, shared):
     res = []
     tot_alloc = tot_idle = tot_failed = tot_lost = gpu_h = 0.0
     low_eff_jobs, quick_fails = [], {}
-    my_dirs = (shared.get("goal_dirs") or {}).get(gkey) or []
     other_dirs = [c for k, v in (shared.get("goal_dirs") or {}).items() if k != gkey for c in v]
 
     def elsewhere(wd):   # a job run from another session's folder (and not from this one's): flagged on that session's page
@@ -3193,6 +3368,11 @@ def analyze_goal(gdesc, shared):
     except Exception as e:  # noqa: same as memory
         sys.stderr.write("terms %s: %s\n" % (gkey, e))
         terms = None
+    try:
+        prog = progress_report(gkey, flags, my_dirs, clusters, agent_msgs, crit_rows, ndoc, paused, agent_up, shared, gnode)
+    except Exception as e:  # noqa: a bad record must not take the page down
+        sys.stderr.write("progress %s: %s\n" % (gkey, e))
+        prog = None
     items_decorate(flags, gkey, sessions, ndoc)
 
     # ---- timeline
@@ -3253,7 +3433,8 @@ def analyze_goal(gdesc, shared):
                  "model": (main or {}).get("meta", {}).get("ctx_model"), "effort": (main or {}).get("meta", {}).get("ctx_effort"),
                  "cwd": ((ndoc or {}).get("goal_cwds") or [""])[0],
                  "sleep_until": sleep_until, "context_left": int(ctx_m.group(1)) if ctx_m else None,
-                 "warnings": int(warn_m.group(1)) if warn_m else 0, "busy": busy},
+                 "warnings": int(warn_m.group(1)) if warn_m else 0, "busy": busy, "bgwait": bgwait},
+        "progress": prog,
         "plan": {"steps": plan or [], "done": plan_done, "now": plan_now, "ts": plan_ts, "expl": plan_expl},
         "flags": flags.sorted(), "resources": res, "node": node, "scythe": scythe_txt,
         "storage": storage,
@@ -3638,7 +3819,7 @@ ROLE_CHIPS = [("agent", "Agent"), ("sub", "Sub-agents"), ("user", "You"), ("task
 
 
 # Every block on the pages can be hidden: click its x (this browser), or `mctl hide NAME` (every machine).
-SECTIONS = [("latest", "Agent's latest words"), ("cards", "Key numbers"), ("needs", "Needs you"), ("criteria", "Acceptance criteria"),
+SECTIONS = [("latest", "Agent's latest words"), ("cards", "Key numbers"), ("progress", "Progress"), ("needs", "Needs you"), ("criteria", "Acceptance criteria"),
             ("plan", "Plan"), ("resources", "Resources"), ("integrity", "Scientific integrity"), ("watchdog", "Watchdog"),
             ("memory", "Memory"), ("terms", "Terms"), ("timeline", "What happened"), ("instructions", "Your instructions"), ("screen", "Live screen"), ("slurm", "Slurm jobs"),
             ("sessions", "Agent sessions"), ("referee", "Referee review"), ("contract", "Contract"), ("others", "Other agent logs")]
@@ -4156,6 +4337,10 @@ def analyze():
         n0 = (CFG["nodes"].split() or ["node"])[0]
         goals = [{"name": "(no goals)", "node": n0, "key": "_none", "tm": {}, "doc": None, "pseudo": True}]
     snaps = []
+    try:
+        shared["full_flags"] = keep_full_flags(shared)
+    except Exception as e:
+        sys.stderr.write("keep full: %s\n" % e)
     shared["goal_dirs"] = {}   # each session's working folders: jobs inside another session's folder are its business
     for g in goals:
         try:
@@ -4256,7 +4441,8 @@ def overview(shared, snaps):
                       "fkeys": [f["key"] for f in x["flags"]], "last_seen": x.get("last_seen"), "conv": (x.get("conv") or {}).get("page"),
                       "target": (x.get("tmux") or {}).get("target") or x["session"],
                       "conv_count": (x.get("conv") or {}).get("count") or 0,
-                      "g": {k: x["goal"].get(k) for k in ("codex_running", "sleep_until", "paused", "status", "busy", "last_activity")},
+                      "g": {k: x["goal"].get(k) for k in ("codex_running", "sleep_until", "paused", "status", "busy", "last_activity", "bgwait")},
+                      "progress": progress_brief(x.get("progress")), "has_noprog": any(f["key"] == "progress:none" and f["sev"] == "amber" for f in x["flags"]),
                       "plan_now": x["plan"]["now"], "crit_met": sum(1 for r in crit if r["status"] == "met"), "crit_total": len(crit), "terms_new": ((x.get("terms") or {}).get("new24") or []), "terms_changed": ((x.get("terms") or {}).get("changed24") or []),
                       "crit_noev": sum(1 for r in crit if r["status"] == "no evidence"),
                       "reds": sum(1 for f in gf if f["sev"] == "red"), "ambers": sum(1 for f in gf if f["sev"] == "amber"),
@@ -4276,6 +4462,75 @@ def overview(shared, snaps):
             "others": others[:30], "instructions": [dict(u, goal=x["key"]) for x in real for u in x.get("instructions", [])]}
 
 
+def progress_brief(pr):
+    """What a session card shows of the real progress: when it last happened, and the milestone count."""
+    if not pr:
+        return None
+    last, ms = pr.get("last") or {}, pr.get("milestones") or {}
+    return {"t": last.get("t"), "short": last.get("short") or "", "text": last.get("text") or "", "first": pr.get("first"),
+            "ms_done": ms.get("done"), "ms_total": ms.get("total"), "ms_now": ms.get("now"), "running": pr.get("running")}
+
+
+def progress_line(pb, amber=False):
+    if pb.get("t"):
+        txt = 'Last real progress <b>%s</b> \u00b7 %s' % (esc(ago(pb["t"])), esc(pb["short"]))
+    else:
+        txt = "No real progress seen yet"
+    return '<div class="prg%s" title="%s">%s</div>' % (" amber" if amber else "", esc(pb.get("text") or "Nothing finished, done or met yet"), txt)
+
+
+def progress_html(s):
+    """The session page's Progress card: last real progress (from Slurm, milestones and criteria), what the agent did since,
+    what is running now, and the agent's milestone list."""
+    pr = s.get("progress")
+    if not pr:
+        return ""
+    last, ms = pr.get("last"), pr.get("milestones")
+    noprog = any(f["key"] == "progress:none" and f["sev"] == "amber" for f in s["flags"])
+    head = ("last real progress %s" % ago(last["t"])) if last else "no real progress seen yet"
+    if ms and ms.get("total"):
+        head += " \u00b7 milestones %d/%d" % (ms["done"], ms["total"])
+    o = ['<section class="card" id="progress"%s><h2>Progress <span class="h2n%s">%s</span></h2>' % (sec("g", "progress"), " warn-t" if noprog else "", esc(head))]
+    if last:
+        o.append('<div class="mrow"><b>Last real progress</b>%s \u00b7 %s</div>' % (esc(hm(last["t"])), esc(last["text"])))
+    else:
+        o.append('<div class="mrow mut">No job of this session has finished cleanly, no milestone was marked done and no criterion was met '
+                 'since mission control started looking (%s).</div>' % esc(hm(pr.get("first"))))
+    o.append('<div class="mrow"><b>Since then</b>%d agent message%s \u00b7 %d tool call%s</div>' % (
+        pr["msgs"], "" if pr["msgs"] == 1 else "s", pr["calls"], "" if pr["calls"] == 1 else "s"))
+    now = ["%d Slurm job%s running (longest %s)" % (pr["running"], "" if pr["running"] == 1 else "s", dur(pr["longest"]))
+           if pr.get("running") else "no Slurm job running"]
+    if pr.get("queued"):
+        now.append("%d queued%s" % (pr["queued"], (", %d held" % pr["held"]) if pr.get("held") else ""))
+    for h in pr.get("hosts") or []:
+        now.append('<span title="A machine the agent mentioned in the last day">%s %d%% busy</span>' % (esc(h["name"]), h["busy"] * 100))
+    o.append('<div class="mrow"><b>Now</b>%s</div>' % " \u00b7 ".join(x if x.startswith("<span") else esc(x) for x in now))
+    if ms and ms.get("items"):
+        o.append('<div class="mrow" style="margin-top:10px"><b>Milestones</b>%d of %d done%s</div>' % (
+            ms["done"], ms["total"], (" \u00b7 list updated %s" % esc(ago(ms["mtime"]))) if ms.get("mtime") else ""))
+        for m in ms["items"]:
+            cls, ic = MS_CLS.get(m["status"], ("pend", "\u25cb"))
+            evd = m.get("evidence") or ("no evidence given" if m["status"] == "done" else "")
+            o.append('<div class="step %s"><span class="i">%s</span><span><b>%s</b> %s%s</span></div>' % (
+                cls, ic, esc(m["id"]), esc(m.get("title") or ""), ('<span class="small mut"> \u00b7 %s</span>' % esc(trunc(evd, 160))) if evd else ""))
+    elif ms and ms.get("error"):
+        o.append('<div class="mrow warn-t">The agent\u2019s .mc/milestones.json can\u2019t be read: %s</div>' % esc(ms["error"]))
+    else:
+        o.append('<div class="small mut" style="margin:8px 0">%s</div>' % (
+            ("Asked for a milestone list at %s; it shows here once the agent writes it." % esc(hm(pr["setup"]))) if pr.get("setup") else
+            "No milestone list yet. Ask the agent to keep 4 to 8 milestones in .mc/milestones.json (done ones need evidence)."))
+        o.append('<div class="cacts" data-ckey="%s" style="margin:0 0 6px">%s<span class="actmsg"></span></div>' % (esc(s["key"]), act_btn(
+            {"label": "Ask again for milestones" if pr.get("setup") else "Ask the agent to keep milestones", "op": "ms_setup",
+             "confirm": "Send the agent a short request: keep 4 to 8 milestones in .mc/milestones.json, mark one done only with evidence, and pin that in AGENTS.md?"})))
+    evs = pr.get("events") or []
+    if len(evs) > 1:
+        o.append("<details style='border:none;padding:0;margin:6px 0 0;box-shadow:none;background:none'><summary class='small'>Recent progress (%d)</summary>" % len(evs))
+        o.extend('<div class="mrow small"><span class="mut">%s</span> %s</div>' % (esc(hm(e.get("t"))), esc(e.get("text") or "")) for e in evs)
+        o.append("</details>")
+    o.append("</section>")
+    return "".join(o)
+
+
 def session_card(g):
     gray = g["unreachable"] or g["ended"]
     stxt, scls = session_state(g.get("g") or {}, g.get("fkeys"), g["unreachable"], g["ended"], g["node"], g.get("last_seen"))
@@ -4290,10 +4545,15 @@ def session_card(g):
         w, we = g["latest_update"], g.get("latest_update_epoch") or we
     if w:
         o.append('<div class="words"><div class="wt"><span class="mut">%s \u00b7</span> %s</div></div>' % (esc(ago(we)), esc(trunc(re.sub(r"[*`#]", "", w).replace("\n", " "), 420))))
+    pb = g.get("progress")
+    if pb and not gray:
+        o.append(progress_line(pb, g.get("has_noprog")))
     meta = []
     if g.get("context_left") is not None:
         meta.append('<b class="%s">%d%%</b> context free' % ("warn-t" if g["context_left"] <= 15 else "", g["context_left"]))
-    if g["plan_total"]:
+    if pb and pb.get("ms_total"):
+        meta.append("Milestones <b>%d/%d</b>" % (pb["ms_done"], pb["ms_total"]))
+    elif g["plan_total"]:
         meta.append("Plan <b>%d/%d</b>" % (g["plan_done"], g["plan_total"]))
     if g["crit_total"]:
         if g.get("crit_noev") == g["crit_total"]:
@@ -4662,7 +4922,9 @@ header{margin:4px 0 12px}.sub{font-size:12.5px}.sub2{color:var(--faint);font-siz
 .cnt.amber{background:var(--ambbg);color:var(--amb)}.cnt.red{background:var(--redbg);color:var(--red)}
 .topf{font-size:12px;color:var(--mut);margin-top:5px;padding-left:12px;position:relative;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .topf:before{content:"";position:absolute;left:0;top:.55em;width:6px;height:6px;border-radius:50%;background:var(--faint)}
-.topf.amber:before{background:var(--amb)}.topf.red{color:var(--red)}.topf.red:before{background:var(--red)}
+.topf.amber:before{background:var(--amb)}
+.prg{font-size:12.5px;color:var(--mut);margin:0 0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.prg b{color:var(--fg);font-weight:600}
+.prg.amber,.prg.amber b{color:var(--amb)}.step.blk{color:var(--amb)}.topf.red{color:var(--red)}.topf.red:before{background:var(--red)}
 .hide-x{top:8px;right:8px;width:18px;height:18px;line-height:16px;font-size:12px;border:none;background:none;box-shadow:none}
 @media (hover:none){.hide-x{opacity:.35}}
 .rnote{font-size:11.5px;color:var(--faint);margin:-4px 0 6px 102px}
@@ -5305,6 +5567,10 @@ def session_state(g, flag_keys, unreachable=False, ended=False, node="", last_se
         return "Should have woken up by now", "warn"
     if g.get("sleep_until"):
         return "Sleeping until %s (scheduled check)" % hm(g["sleep_until"]), "ok"
+    bw = g.get("bgwait") or {}
+    if bw:
+        return ("Waiting on its jobs for %s" % dur(bw["min"] * 60), "ok") if bw.get("running") or bw.get("queued") else (
+            "Waiting on a command for %s" % dur(bw["min"] * 60), "warn" if bw["min"] >= 3 * CFG["stall"] else "ok")
     if g.get("paused"):
         return (g.get("status") or "paused").capitalize(), "warn"
     if g.get("busy") or (g.get("last_activity") and NOW - g["last_activity"] < 15 * 60):
@@ -5386,9 +5652,9 @@ def render(s):
             long = len(t) > 2200 or t.count("\n") > 30
             more = ('<button class="more" onclick="var m=this.previousElementSibling,c=m.classList.toggle(\'clip\');'
                     'this.textContent=c?\'Show all\':\'Show less\'">Show all</button>') if long else ""
-            if w["role"] == "user":
+            if w["role"] == "user":   # long messages fold like the agent's (they used to be cut at 1,500 characters)
                 return ('<div class="row r-user"><div class="bub"><div class="mh"><span class="who">You</span><span class="tm">%s · %s</span></div>'
-                        '<div class="mb">%s</div></div></div>' % (esc(hm(ep)), esc(ago(ep)), md(trunc(t, 1500))))
+                        '<div class="mb%s">%s</div>%s</div></div>' % (esc(hm(ep)), esc(ago(ep)), " clip" if long else "", md(trunc(t, 20000)), more))
             sub = w.get("who") not in (None, "main")
             mt = w.get("mdl") or ""
             return ('<div class="row r-%s"><div class="av">%s</div><div class="bub"><div class="mh"><span class="who">%s</span><span class="tm">%s%s</span>%s</div>'
@@ -5414,6 +5680,8 @@ def render(s):
     o.append("</section>")
 
     # metric cards
+    msx = ((s.get("progress") or {}).get("milestones") or {})
+    msx = msx if msx.get("total") else None
     gs = g["status"] or "unknown"
     gcls = "bad-t" if (not g.get("codex_running") and g.get("tmux_found") is not None) else ""
     cards = [
@@ -5423,8 +5691,9 @@ def render(s):
                                  esc(ago(g.get("last_activity")).replace(" ago", ""))) if g.get("last_activity") else "\u2013",
          "main agent \u00b7 %s tool calls%s" % ("{:,}".format(g["main_calls"]) if g.get("main_calls") else "0",
                                                (" \u00b7 Codex quota %d%% %s" % (g["quota"]["pct"], g["quota"]["window"])) if g.get("quota") else "")),
-        ("Plan", ("%d / %d" % (p["done"], len(p["steps"]))) if p["steps"] else "\u2013",
-         esc(trunc(p["now"], 60)) if p["now"] else ("no plan published" if not p["steps"] else "")),
+        (("Milestones", "%d / %d" % (msx["done"], msx["total"]), esc(trunc(msx["now"], 60)) if msx["now"] else ("all done" if msx["done"] == msx["total"] else ""))
+         if msx else ("Plan", ("%d / %d" % (p["done"], len(p["steps"]))) if p["steps"] else "\u2013",
+                      esc(trunc(p["now"], 60)) if p["now"] else ("no plan published" if not p["steps"] else ""))),
         ("Slurm jobs now", "%d R \u00b7 %d PD" % (sum(r["running"] for r in s["resources"]), sum(r["pending"] for r in s["resources"])),
          " \u00b7 ".join("%s %dR %dPD" % (r["name"], r["running"], r["pending"]) for r in s["resources"]) or "no clusters"),
         ("Idle or failed compute, 48 h", ("%d%%" % c["waste_pct"]) if c["waste_pct"] is not None else "\u2013",
@@ -5436,13 +5705,15 @@ def render(s):
          or "add them in the contract"),
     ]
     o.append('<section class="cards"%s>' % sec("g", "cards"))
-    tile_hue = {"Goal": "lime", "Last agent activity": "sky", "Plan": "violet", "Slurm jobs now": "teal",
+    tile_hue = {"Goal": "lime", "Last agent activity": "sky", "Plan": "violet", "Milestones": "violet", "Slurm jobs now": "teal",
                 "Idle or failed compute, 48 h": "orange", "Acceptance criteria": "pink"}
     short = {"Last agent activity": "Activity", "Slurm jobs now": "Slurm now", "Idle or failed compute, 48 h": "Idle 48 h", "Acceptance criteria": "Criteria"}
     for l, v, sub in cards:
         o.append('<div class="m" style="--s:var(--%s)" title="%s"><div class="l">%s</div><div class="v">%s</div><div class="s">%s</div></div>'
                  % (tile_hue.get(l, "slate"), esc(l), esc(short.get(l, l)), v, sub))
     o.append("</section>")
+
+    o.append(progress_html(s))
 
     # needs you
     needs = [f for f in s["flags"] if f.get("needs_you")]
@@ -5956,6 +6227,10 @@ def cmd_summary():
         print("%s  (%s on %s)" % (trunc(g["title"], 70), g["key"], g["node"]))
         print("  %s \u00b7 last activity %s%s%s" % (state, ago(g["last"]), (" \u00b7 plan %d/%d" % (g["plan_done"], g["plan_total"])) if g["plan_total"] else "",
                                                (" \u00b7 criteria %d/%d met" % (g["crit_met"], g["crit_total"])) if g["crit_total"] else ""))
+        pb = g.get("progress") or {}
+        if pb:
+            print("  real progress: %s%s" % (("%s, %s" % (ago(pb["t"]), pb["short"])) if pb.get("t") else "none seen yet",
+                                             (" \u00b7 milestones %d/%d" % (pb["ms_done"], pb["ms_total"])) if pb.get("ms_total") else ""))
     for r in ov["resources"]:
         print("  %-9s %s" % (r["name"], ("%dR %dPD, %d cores" % (r["running"], r["pending"], r["cores"])) if r["ok"] else "unreachable"))
     c = ov["compute"]

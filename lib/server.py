@@ -322,7 +322,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     pass
             why = (err.strip().splitlines() or ["the session was busy or asking something"])[-1]
             done = {"ask": "asked", "probe": "probed", "remind": "reminded", "pin": "pinned", "term_ask": "term_asked",
-                    "term_question": "term_questioned", "term_setup": "term_setup_sent"}.get(body.get("op"))
+                    "term_question": "term_questioned", "term_setup": "term_setup_sent",
+                    "ms_setup": "ms_setup_sent"}.get(body.get("op"))
             if done:   # an item question, a memory check, a reminder or a word question: recorded only once it went out
                 if rc == 0 and done in ("asked", "probed", "term_asked", "term_questioned"):
                     self._check_back(150)

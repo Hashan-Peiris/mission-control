@@ -1519,6 +1519,32 @@ def glossary_read(c, cache):
     return {"sig": sig, "entries": ents}
 
 
+def milestones_read(c):
+    """The agent's milestone list (.mc/milestones.json): a handful of plain-words steps from start to finish, each done,
+    doing, todo or blocked, with the evidence for the done ones. A few KB, so it is sent every cycle."""
+    fp = os.path.join(c, ".mc", "milestones.json")
+    try:
+        stt = os.stat(fp)
+    except OSError:
+        return None
+    if stt.st_size > 40000:
+        return {"mtime": stt.st_mtime, "error": "too big to read (%d bytes)" % stt.st_size}
+    try:
+        with open(fp, "r", errors="replace") as f:
+            d = json.load(f)
+    except Exception as e:  # noqa
+        return {"mtime": stt.st_mtime, "error": "not valid JSON (%s)" % trunc(str(e), 120)}
+    items = d.get("milestones") if isinstance(d, dict) else d
+    if not isinstance(items, list):
+        return {"mtime": stt.st_mtime, "error": "no \"milestones\" list in it"}
+    out = []
+    for m in items[:16]:
+        if isinstance(m, dict):
+            out.append({k: trunc(re.sub(r"\s+", " ", str(m.get(k) if m.get(k) is not None else "")).strip(), n)
+                        for k, n in (("id", 20), ("title", 200), ("status", 20), ("evidence", 300), ("done_at", 40))})
+    return {"mtime": stt.st_mtime, "updated": trunc(str((d.get("updated") if isinstance(d, dict) else "") or ""), 40), "items": out}
+
+
 def tail_file(path, nbytes=6000, nlines=25):
     try:
         with open(path, "rb") as f:
@@ -1791,6 +1817,12 @@ def main():
         if g:
             gl[c] = g
     out["glossary"] = gl
+    ms = {}
+    for c in cwds[:8]:   # the agent's milestone list (.mc/milestones.json), for "real progress" on the dashboard
+        m = milestones_read(c)
+        if m:
+            ms[c] = m
+    out["milestones"] = ms
     tops = []   # each goal's working folder once (a folder inside another one is counted with it)
     for c in sorted(set(cwds[:8]), key=len):
         if c and c != "/" and not any(c == t or c.startswith(t.rstrip("/") + "/") for t in tops) and c.rstrip("/") != os.path.expanduser("~"):

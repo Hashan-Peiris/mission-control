@@ -175,6 +175,39 @@ an item on the page, and so do hours of work with no plan step finished and the 
 summaries themselves show, folded, in the conversation. Compactions from before this was added are read once from the
 session's log.
 
+## Real progress and milestones
+
+"Is anything actually getting done?" should not depend on what an agent says about itself. Each session card has a
+line **Last real progress 3 h ago · job 12345 finished**, and each session page a **Progress** card. Real progress is:
+- a Slurm job of this session (started from its folder) that **finished cleanly**: COMPLETED, exit 0, after at least
+  10 minutes;
+- a **milestone** the agent marked done in `.mc/milestones.json`;
+- an **acceptance criterion** that came to be met.
+
+The card also shows how many messages and tool calls the agent made since then, and what is running now: its Slurm
+jobs, and other watched machines the agent mentioned in the last day with how busy they are.
+
+**Milestones.** "Ask the agent to keep milestones" asks it for 4 to 8 plain-words steps covering the whole goal, in
+`.mc/milestones.json` in its folder, pinned in AGENTS.md:
+
+```json
+{"updated": "<ISO time>", "milestones": [{"id": "M1", "title": "...", "status": "done|doing|todo|blocked",
+  "evidence": "job id or file that proves it", "done_at": "<ISO time or empty>"}]}
+```
+
+The Plan tile then shows **Milestones 2 / 6** and the step in progress. Milestones already done when the list first
+appears show as done but don't count as new progress (agents tend to stamp them with the time they wrote the list). After
+that, a milestone that turns done counts at its `done_at`, or when mission control first saw it done.
+
+**No real progress in N h** (amber) appears when nothing finished, was marked done or was met for `PROGRESS_HOURS`
+(default 12) while the agent kept sending messages or making tool calls, and none of its jobs is running (and no
+machine it mentions is busy). A Codex agent waiting on a long background command while its jobs queue shows as
+"Waiting on its jobs", not as silent.
+
+**Machines you want full.** List them in `KEEP_FULL` (for example a free machine you run work on directly). One that
+ran below `KEEP_FULL_PCT` (default 90) of its cores over both the last minute and the last 15 minutes becomes an amber
+item, so a run that just ended while the next one starts doesn't count.
+
 ## Terms: what the agents' words mean
 
 Long sessions grow their own vocabulary: model labels, stage names, and ordinary words used in a private sense
