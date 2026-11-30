@@ -47,7 +47,8 @@ Append only: one JSON object per line. Never edit or delete old lines.
 
 ## .mc/requests.jsonl
 
-Append only. One request per line. A new id for every request (`R1`, `R2`, ...).
+Append only: never edit or reorder old lines, even ones the checker warns about. One request per line. A new id
+for every request (`R1`, `R2`, ...).
 
 ```json
 {"id": "R1", "param": "ENCUT", "value": "600", "why": "cutoff convergence check", "scope": "runs/conv only"}

@@ -154,9 +154,11 @@ def check_requests(folder):
         return
     where = ".mc/requests.jsonl"
     ids = {}
-    for n, r in jsonl(path, where, [("id",)]):
+    for n, r in jsonl(path, where, [("id",), ("param",), ("criterion",), ("criteria",)]):
         w = "%s line %d" % (where, n)
         rid = str(r.get("id") or "").strip()
+        if not rid:   # mission control gives such a line an automatic id; editing an old line could re-raise it
+            report("WARN", w, 'no "id" (fine for an old line, mission control gives it one; leave it as it is, and use ids for new requests)')
         if rid and rid in ids:
             report("WARN", w, 'id "%s" also on line %d; the newer line replaces the older request' % (rid, ids[rid]))
         ids[rid] = n
