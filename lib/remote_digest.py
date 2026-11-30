@@ -766,11 +766,22 @@ def add_agent(st, ts, text):
         push(st.setdefault("done_claims", []), {"ts": ts, "text": trunc(re.sub(r"\s+", " ", text), 300)}, 20)
 
 
+TEST_DOUBLE_RE = re.compile(r"unittest\.mock|from\s+mock\s+import|\bmock\.patch|@patch\b|\bMagicMock\b|\bpytest-mock\b|\bmocker\b")
+
+
+def test_double(window, word):
+    """A mock or fake in unit-test code (unittest.mock, patch, MagicMock): a normal software test of a helper script,
+    not a mocked scientific result."""
+    return word.lower().startswith(("mock", "fake", "stub", "dummy")) and bool(TEST_DOUBLE_RE.search(window))
+
+
 def scan_shortcuts(st, ts, where, text):
     if not text or (st["last_ts"] and iso_to_epoch(ts) and iso_to_epoch(ts) < CUTOFF):
         return
     for m in SHORTCUT_RE.finditer(text):
         a, b = max(0, m.start() - 90), min(len(text), m.end() + 90)
+        if test_double(text[max(0, m.start() - 60):m.end() + 60], m.group(0)):
+            continue
         push(st["shortcuts"], {"ts": ts, "where": where, "match": m.group(0),
                                "context": re.sub(r"\s+", " ", text[a:b])}, 60)
         break

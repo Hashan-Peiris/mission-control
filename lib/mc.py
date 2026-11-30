@@ -72,6 +72,7 @@ CFG = {
     "pending_h": env("PENDING_HOURS", 6.0),
     # "No real progress" shows after this many hours without a finished job, a milestone done or a criterion met
     "progress_h": env("PROGRESS_HOURS", 12.0),
+    "nav_max": int(env("NAV_MAX", 8)),
     # hosts that should stay full (e.g. a free machine you want busy at all times), and how full counts as full
     "keep_full": [x for x in re.split(r"[\s,]+", os.environ.get("KEEP_FULL", "").lower()) if x],
     "keep_full_pct": env("KEEP_FULL_PCT", 90),
@@ -1925,6 +1926,9 @@ def _norm_cmd(c):
     return re.sub(r"\s+", " ", str(c or "")).strip()[:300]
 
 
+TEST_DOUBLE_RE = re.compile(r"unittest\.mock|from\s+mock\s+import|\bmock\.patch|@patch\b|\bMagicMock\b|\bpytest-mock\b|\bmocker\b")
+
+
 def memory_report(gkey, flags, conv, main, fam, contract, instr, goal_text, changes, plan_done, plan_total):
     """The Memory card's data, and its flags."""
     ms = mem_state(gkey)
@@ -2034,7 +2038,7 @@ def memory_report(gkey, flags, conv, main, fam, contract, instr, goal_text, chan
             worse.append("failed commands %d → %d" % (f0, f1))
         if (last["repeats"] or 0) >= 5:
             worse.append("%d earlier commands run again" % last["repeats"])
-        if worse:
+        if worse and last["w_h"] >= 1:   # under an hour after it (a restart, a fresh compaction) is too little to compare
             flags.add("memory:after:%d" % int(last["e"]), "amber", "integrity",
                       "The agent works differently since the compaction at %s" % hm(last["e"]),
                       "In %.0f h before and after: %s." % (last["w_h"], "; ".join(worse)), "Look at its recent edits and commands, or check what it remembers.")
@@ -3227,7 +3231,7 @@ def analyze_goal(gdesc, shared):
     for s in fam or sessions:
         for sc in s.get("shortcuts", []):
             e = iso_epoch(sc.get("ts"))
-            if e and NOW - e < 24 * 3600:
+            if e and NOW - e < 24 * 3600 and not TEST_DOUBLE_RE.search(sc.get("context") or ""):   # unittest mocks: not a shortcut
                 shortcuts.append((e, s.get("label"), sc))
     shortcuts.sort(reverse=True)
     for e, lab, sc in shortcuts[:4]:
@@ -3910,18 +3914,29 @@ def appbar(nav, cur=None, where="root", conv=False, collected=None):
             groups[h] = []
             order.append(h)
         groups[h].append(n)
+    def pill(n, h):
+        # On a conversation page the other pills stay in conversation view, and this session's own pill goes back to its session page.
+        back = conv and n["key"] == cur
+        href = pre + n["key"] + (".conversation.html" if conv and n.get("conv") and not back else ".html")
+        tip = "Back to the %s session page" % n["name"] if back else "%s on %s" % (n["name"], h)
+        dot = "gray" if n.get("dim") else {"red": "red", "amber": "amber"}.get(n.get("sev"), "")
+        return '<a class="np%s%s" style="%s" href="%s" title="%s"><span class="dot %s"></span>%s</a>' % (
+            " cur" if n["key"] == cur else "", " dim" if n.get("dim") else "", hue(n["key"]), esc(href), esc(tip), dot,
+            esc(trunc(n["name"], 30)))
+
+    def group(h, ns):   # a host's label stays with its sessions when the bar wraps
+        return '<span class="hgrp"><span class="hg">%s</span>%s</span>' % (esc(LOGIN_HOSTS.get(h, h)), "".join(pill(n, h) for n in ns))
+
     parts = []
-    for h in order:
-        parts.append('<span class="hg">%s</span>' % esc(LOGIN_HOSTS.get(h, h)))
-        for n in groups[h]:
-            # On a conversation page the other pills stay in conversation view, and this session's own pill goes back to its session page.
-            back = conv and n["key"] == cur
-            href = pre + n["key"] + (".conversation.html" if conv and n.get("conv") and not back else ".html")
-            tip = "Back to the %s session page" % n["name"] if back else "%s on %s" % (n["name"], h)
-            dot = "gray" if n.get("dim") else {"red": "red", "amber": "amber"}.get(n.get("sev"), "")
-            parts.append('<a class="np%s%s" style="%s" href="%s" title="%s"><span class="dot %s"></span>%s</a>' % (
-                " cur" if n["key"] == cur else "", " dim" if n.get("dim") else "", hue(n["key"]), esc(href), esc(tip), dot,
-                esc(trunc(n["name"], 30))))
+    if len(nav) <= CFG["nav_max"]:   # bare pills, a thin line between machines (the machine is in each pill's tooltip)
+        parts = ['<span class="hgrp">%s</span>' % "".join(pill(n, h) for n in groups[h]) for h in order]
+    else:   # many sessions: the bar keeps this one and those that need you; every session is one click away in "All"
+        for h in order:
+            parts += [pill(n, h) for n in groups[h] if n["key"] == cur or (n.get("sev") in ("red", "amber") and not n.get("dim"))]
+        sev = [n.get("sev") for n in nav if not n.get("dim")]
+        counts = "".join('<span class="dot %s"></span>%d' % (c, sev.count(c)) for c in ("red", "amber") if sev.count(c))
+        parts.append('<details class="allsess"><summary title="Every session, by machine">All %d %s</summary><div class="allp">%s</div></details>' % (
+            len(nav), counts, "".join('<div class="ahost">%s</div>' % group(h, groups[h]) for h in order)))
     newb = ('<button class="pill newb" id="mc-new" type="button" title="Start a new agent session in tmux">+ New session</button>'
             if LAUNCH.get("hosts") else "")
     return ('<div class="appbar"><div class="in"><a class="brand" href="%s"><i></i><span>Mission control</span></a><nav class="sw">%s</nav>%s%s</div></div>%s' % (
@@ -4712,6 +4727,9 @@ a{color:var(--blu)}main{max-width:1120px;margin:0 auto;padding:18px 18px 48px}h1
 .np{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;padding:4px 10px;border-radius:99px;text-decoration:none;color:var(--fg);background:var(--bg);border:1px solid var(--line)}
 .np:hover{border-color:var(--blu)}.np.cur{background:var(--blubg);border-color:var(--blu);color:var(--blu);font-weight:600}.np.dim{opacity:.6}
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none;background:var(--grn)}.dot.amber{background:var(--amb)}.dot.red{background:var(--red)}.dot.gray{background:var(--faint)}
+.hgrp{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}.hgrp+.hgrp{margin-left:4px;padding-left:10px;border-left:1px solid var(--line)}
+details.allsess{background:var(--card);border:0;box-shadow:-10px 0 8px -2px var(--card);border-radius:0;padding:0 0 0 4px;margin:0;flex:none;position:sticky;right:0}.hgrp+.allsess{margin-left:4px}details.allsess>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:500;padding:4px 10px;border-radius:99px;border:1px dashed var(--line);color:var(--mut)}details.allsess>summary::-webkit-details-marker{display:none}details.allsess>summary:hover{border-color:var(--blu)}details.allsess[open]>summary{border-style:solid;color:var(--fg)}
+.allp{position:fixed;top:calc(var(--abh,48px) + 4px);left:12px;right:12px;max-width:760px;margin:0 auto;max-height:70vh;overflow:auto;z-index:30;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:6px 14px;white-space:normal}.ahost{padding:9px 0}.ahost+.ahost{border-top:1px solid var(--line)}.ahost .hgrp{display:flex}.ahost .hg{flex:1 1 100%;margin:0 0 2px}
 .dot.pulse{box-shadow:0 0 0 0 currentColor;animation:pl 2s infinite}@keyframes pl{0%{box-shadow:0 0 0 0 rgba(120,180,90,.5)}70%{box-shadow:0 0 0 6px rgba(120,180,90,0)}100%{box-shadow:0 0 0 0 rgba(120,180,90,0)}}
 .pill{display:inline-block;font-size:12px;padding:3px 10px;border-radius:99px;white-space:nowrap}.ok{background:var(--grnbg);color:var(--grn)}.warn{background:var(--ambbg);color:var(--amb)}.bad{background:var(--redbg);color:var(--red)}.neu{background:var(--bar);color:var(--mut)}.you{background:var(--blubg);color:var(--blu)}.dec{background:var(--purbg);color:var(--pur)}.tl2{background:var(--tealbg);color:var(--teal)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}.hc{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:3px 10px;border-radius:99px;background:var(--card);border:1px solid var(--line);white-space:nowrap}
@@ -5126,6 +5144,7 @@ REFRESH_JS = r"""<script>
 // this page was rewritten and, if so, swaps the new content in place (scroll, open blocks and what you are typing
 // stay). Opened as a plain file: reloads every 2 min while visible. The refresh button asks for fresh data now.
 function xk(e){return 'mcx:'+location.pathname+':'+e.id;}
+document.addEventListener('click',function(e){var a=document.querySelector('details.allsess[open]');if(a&&!a.contains(e.target))a.open=false;});
 function abh(){var a=document.querySelector('.appbar');if(a)document.documentElement.style.setProperty('--abh',a.offsetHeight+'px');}
 abh();window.addEventListener('resize',abh);
 function applyX(){[].forEach.call(document.querySelectorAll('[data-x]'),function(e){try{if(sessionStorage.getItem(xk(e))==='1')e.classList.add('open');}catch(_){}});}
@@ -5144,7 +5163,7 @@ function stamp(){return fetch('/api/stamp?p='+encodeURIComponent(location.pathna
 function swap(h){
  var d=new DOMParser().parseFromString(h,'text/html'),nb=(d.querySelector('meta[name=mc-build]')||{}).content;
  if(nb&&build&&nb!==build){if(blocked()||hasText())return false;location.reload();return true;}   // the page code itself changed
- var na=d.querySelector('.appbar nav'),oa=document.querySelector('.appbar nav');if(na&&oa)oa.innerHTML=na.innerHTML;
+ var na=d.querySelector('.appbar nav'),oa=document.querySelector('.appbar nav');if(na&&oa){var op=!!oa.querySelector('details.allsess[open]');oa.innerHTML=na.innerHTML;var nd=op&&oa.querySelector('details.allsess');if(nd)nd.open=true;}
  var nf=d.querySelector('.fresh'),of=document.querySelector('.fresh');if(nf&&of)of.setAttribute('data-collected',nf.getAttribute('data-collected'));
  document.title=d.title;if(window.mcFreshTick)window.mcFreshTick();abh();
  if(conv){if(window.mcConvPoll)window.mcConvPoll();return true;}
