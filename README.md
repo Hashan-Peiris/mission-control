@@ -28,6 +28,10 @@ acceptance criteria it proposed. Below are the sessions with their state and lat
 
 ![The dashboard](docs/img/overview.png)
 
+**The top bar** on every page has one pill per session, coloured by its state, with a thin line between
+machines (hover a pill to see its machine). With more than `NAV_MAX` sessions (8 by default) it keeps
+only the session you are on and those that need you, and **All N** opens every session grouped by machine.
+
 **Needs you, on a session page.** Every item says what makes it go away by itself and has Ask agent and
 Dismiss. The agent's answers show under the item ("intended" here), and its requests are laid out as the
 change, what it is for and why, with Allow for this request, Change the rule or Reject.
