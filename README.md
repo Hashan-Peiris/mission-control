@@ -236,6 +236,28 @@ first, so if the question changed in the meantime nothing is pressed. Questions 
 write it in the message box and use "Send anyway". From WSL: `mctl answer --goal NAME --choice 2 --sig SIG`
 (the page fills in the question's signature).
 
+## Teach the agents the protocol (one skill for Codex and Claude)
+
+`skills/mission-control-protocol/` is an agent skill that both Codex and Claude Code load. It tells an agent what
+mission control sees, how to keep `.mc/milestones.json`, `.mc/glossary.jsonl` and `DECISIONS.md`, how to ask for a
+contract change in `.mc/requests.jsonl`, how to answer item ids (`I3fa21: fixed - ...`), word ids and memory checks,
+and how to report to you (evidence first, plain words, no claims without a measured test). It ships a checker,
+`scripts/check_mc_files.py` (Python 3.6, standard library only), that tells the agent when a file is one mission
+control can't read.
+
+Install it once on each node where your agents run (it copies into `~/.agents/skills` for Codex and
+`~/.claude/skills` for Claude Code, nothing else):
+
+```bash
+git clone --depth 1 https://github.com/Hashan-Peiris/mission-control.git /tmp/mc-skill \
+  && bash /tmp/mc-skill/tools/install-skill.sh && rm -rf /tmp/mc-skill
+```
+
+Run the same line again to update; `--uninstall` removes it. Agents pick it up by themselves when a message starts
+with `[mission control]` or mentions milestones, the contract or an item id; you can also call it by name
+(`$mission-control-protocol` in Codex, `/mission-control-protocol` in Claude Code). The skill asks each agent to add
+a short "Mission control" section to AGENTS.md (and `@AGENTS.md` to CLAUDE.md), so the rules survive compactions.
+
 ## Session buttons
 
 Each session page has **Interrupt** (presses Esc: the agent stops what it is doing and waits),
@@ -402,8 +424,8 @@ With a single goal running, you can leave out `--goal`.
 - **Referee**: set `REFEREE_CMD="claude -p"` (or `codex exec -`) and `REFEREE_EVERY_H=6`. A second
   model then reviews the contract, your instructions and the evidence every 6 h. Its verdict appears
   on the dashboard.
-- **Agent decision notes**: paste `AGENT_INSTRUCTIONS.md` into the TUI once. The agents' reasons then
-  show up in the timeline.
+- **Agent decision notes**: paste `AGENT_INSTRUCTIONS.md` into the TUI once (or install the agent skill
+  above, which includes it). The agents' reasons then show up in the timeline.
 
 ## Safety
 

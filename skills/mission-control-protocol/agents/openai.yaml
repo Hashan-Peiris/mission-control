@@ -1,0 +1,6 @@
+# Codex-only metadata (Claude Code ignores this folder).
+interface:
+  display_name: "Mission control protocol"
+  short_description: "Report to the mctl dashboard: milestones, requests, item answers"
+policy:
+  allow_implicit_invocation: true
