@@ -3,7 +3,7 @@
 # Enable once per clone:   git config core.hooksPath tools/hooks
 set -uo pipefail
 files=$(git diff --cached --name-only --diff-filter=ACMR)
-bad=$(printf '%s\n' "$files" | grep -v '^config\.example\.env$' | grep -E '^(state|goals|contract)/|^dashboard.*\.html$|^config(\..+)?\.env$|(^|/)(token|sent\.log)$|\.(jsonl|log)$' || true)
+bad=$(printf '%s\n' "$files" | grep -v '^config\.example\.env$' | grep -E '^(state|goals|contract|campaigns)/|^dashboard.*\.html$|^config(\..+)?\.env$|^campaigns\.conf$|(^|/)(token|sent\.log)$|\.(jsonl|log)$' || true)
 if [ -n "$bad" ]; then
   echo "pre-commit: refusing to commit collected data or machine-specific settings:" >&2
   printf '  %s\n' $bad >&2

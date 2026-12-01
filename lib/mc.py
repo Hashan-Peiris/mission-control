@@ -6407,6 +6407,14 @@ def main():
         cmd_referee_bundle(goal_arg)
     elif a[0] == "discover":
         cmd_discover(a[1:])
+    elif a[0] in ("campaign-plan", "campaign-store", "campaigns"):   # calculation campaigns (lib/campaigns.py, campaigns.conf)
+        import campaigns
+        if a[0] == "campaign-plan":
+            campaigns.cmd_plan()
+        elif a[0] == "campaign-store":
+            sys.exit(campaigns.cmd_store(*a[1:6]))
+        else:
+            campaigns.cmd_list()
     elif a[0] == "contract":
         if goal_arg or len(known_goals()) == 1:
             gg = resolve_goal(goal_arg)

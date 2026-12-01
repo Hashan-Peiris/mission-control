@@ -374,6 +374,19 @@ collect() {
     ( timeout 120 $PY "$MC_DIR/lib/remote_digest.py" "$lcfg" > "$dir/local.json" 2> "$dir/local.err"
       echo "local $? 0" >> "$dir/status" ) &
   fi
+  # Calculation campaigns (campaigns.conf): one read-only command on the campaign's host when its refresh is due
+  # (every 30 min by default). The answer goes to state/campaigns/; a failed read keeps the last good one.
+  if [ -f "$MC_DIR/campaigns.conf" ]; then
+    local cn ch cargs
+    while IFS=$'\t' read -r cn ch cargs; do
+      [ -n "$cn" ] && [ -n "$cargs" ] || continue
+      is_never "$ch" && continue
+      ( t=$SECONDS; IFS=$'\t' read -r -a cv <<< "$cargs"
+        run_node "$ch" "${cv[@]}" < /dev/null > "$dir/campaign_$cn.json" 2> "$dir/campaign_$cn.err"; rc=$?
+        $PY "$MC_DIR/lib/mc.py" campaign-store "$cn" "$rc" "$dir/campaign_$cn.json" "$dir/campaign_$cn.err" "$((SECONDS - t))"
+        echo "campaign:$cn $rc $((SECONDS - t))" >> "$dir/status" ) &
+    done < <($PY "$MC_DIR/lib/mc.py" campaign-plan 2> /dev/null)
+  fi
   wait
   rm -f "$LATEST"/*.json "$LATEST"/*.txt "$LATEST"/*.err "$LATEST/status" 2>/dev/null
   cp "$dir"/* "$LATEST"/ 2>/dev/null
@@ -972,6 +985,7 @@ Commands that act on one goal take --goal NAME (or a unique prefix) when several
   mctl open            open the dashboard in your Windows browser
   mctl run             collect now and refresh the dashboard
   mctl goals           list the goals mission control sees
+  mctl campaigns       list the calculation campaigns (campaigns.conf) and how their last read went
   mctl send [--goal G] "text"   type a message into an agent's tmux pane and press Enter (same as the Send box)
   mctl answer --goal G --choice N --sig S   pick answer N of the question on the agent's screen (the answer buttons)
   mctl hosts [add|remove NAME]  more machines to watch (HOSTS in config.env) and the connections you could add
@@ -1035,6 +1049,7 @@ case "$cmd" in
   phone) phone ;;
   serve) MC_ARCHIVE_DIR="$ARCHIVE" MC_PORT="${WEB_PORT:-8765}" exec $PY "$MC_DIR/lib/server.py" ;;
   goals) $PY "$MC_DIR/lib/mc.py" goals ;;
+  campaigns) $PY "$MC_DIR/lib/mc.py" campaigns ;;
   hide) if [ $# -eq 0 ]; then $PY "$MC_DIR/lib/mc.py" sections; else set_hidden add "$@"; fi ;;
   unhide) if [ $# -eq 0 ]; then $PY "$MC_DIR/lib/mc.py" sections; else set_hidden remove "$@"; fi ;;
   amend) $PY "$MC_DIR/lib/mc.py" amend "$@" && $PY "$MC_DIR/lib/mc.py" analyze > /dev/null ;;

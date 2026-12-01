@@ -25,7 +25,7 @@ mkdir -p "$dest/lib"
 put() {  # copy next to the target, then rename, so a running collector never reads a half-written file
   cp "$src/$1" "$dest/$1.deploy.$$" && mv -f "$dest/$1.deploy.$$" "$dest/$1"
 }
-for f in lib/*.py lib/*.sh lib/*.md README.md AGENT_INSTRUCTIONS.md SECURITY.md config.example.env; do put "$f"; done
+for f in lib/*.py lib/*.sh lib/*.md README.md AGENT_INSTRUCTIONS.md SECURITY.md config.example.env campaigns.example.conf; do put "$f"; done
 put mctl   # last: a new mctl makes every collector restart itself with the new code
 chmod +x "$dest/mctl" 2> /dev/null || true
 
