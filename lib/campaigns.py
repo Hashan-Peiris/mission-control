@@ -599,6 +599,88 @@ def line_chart(series, M, W=480, H=210, ylab="", ylog=False, hline=None, hlabel=
     return "".join(o)
 
 
+def conv_chart(rows, M, W=480, target=None, xkey="n", xlab="ladders closed", uid="c"):
+    """Convergence, one panel per species on the same eV scale: running mean (line), its descriptive t-based 95% interval
+    (band), the current mean (dashed), the target half-width around it (green), and the controller's 95% interval now
+    (bracket at the right). The band before 4 ladders is clipped to the panel (at n = 2 the t interval is huge)."""
+    ser = []
+    for r in rows:
+        pts = [p for p in r["running_mean"] if isinstance(p.get(xkey), (int, float)) and isinstance(p.get("mean"), (int, float))]
+        ser.append((r, pts))
+    if not any(len(p) >= 2 for _, p in ser):
+        return ""
+    x1 = max(max(p[xkey] for p in pts) for _, pts in ser if pts)
+    x0 = 1
+    if x1 <= x0:
+        x1 = x0 + 1
+    span = float(target or 1.0) * 1.6
+    for r, pts in ser:
+        if not pts:
+            continue
+        cur = pts[-1]["mean"]
+        for p in pts:
+            span = max(span, abs(p["mean"] - cur) * 1.12)
+            if p.get("hw") and p.get("n", 0) >= 4:
+                span = max(span, (abs(p["mean"] - cur) + p["hw"]) * 1.05)
+        if r["boot"]:
+            span = max(span, abs(r["boot"][0] - cur) * 1.1, abs(r["boot"][1] - cur) * 1.1)
+    L, R, T, B, PH, GAP = 40, 64, 6, 28, (104 if W < 500 else 112), 10
+    H = T + len(ser) * PH + (len(ser) - 1) * GAP + B
+    X = lambda v: L + (float(v) - x0) / (x1 - x0) * (W - L - R)  # noqa: E731
+    o = [svg_open(W, H, "Convergence of the mean Ed")]
+    xt, xstep = nice_ticks(x0, x1, 6 if W >= 500 else 4)
+    xt = [t for t in xt if x0 <= t <= x1 and abs(t - round(t)) < 1e-9]
+    for k, (r, pts) in enumerate(ser):
+        top = T + k * (PH + GAP)
+        if not pts:
+            o.append('<text x="%d" y="%d" class="sl" style="fill:%s">%s</text><text x="%d" y="%d" class="tk">no closed ladder yet</text>' % (
+                L + 4, top + 14, r["color"], M.esc(r["name"]), L + 40, top + 14))
+            continue
+        cur = pts[-1]["mean"]
+        y0, y1 = cur - span, cur + span
+        Y = lambda v: top + (y1 - float(v)) / (y1 - y0) * PH  # noqa: E731
+        cid = "cc-%s-%d-%d" % (re.sub(r"[^A-Za-z0-9]", "", uid), W, k)
+        o.append('<clipPath id="%s"><rect x="%d" y="%d" width="%d" height="%d"/></clipPath>' % (cid, L, top, W - L - R, PH))
+        o.append('<rect x="%d" y="%d" width="%d" height="%d" class="pfr"/>' % (L, top, W - L - R, PH))
+        yt, ystep = nice_ticks(y0, y1, 3)
+        for t in [t for t in yt if y0 < t < y1]:
+            o.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" class="gl"/><text x="%d" y="%.1f" class="tk" text-anchor="end">%s</text>' % (
+                L, W - R, Y(t), Y(t), L - 5, Y(t) + 4, tick_label(t, ystep)))
+        g = ['<g clip-path="url(#%s)">' % cid]
+        if target:
+            g.append('<rect x="%d" y="%.1f" width="%d" height="%.1f" class="tzone"><title>target: \u00b1%s eV around the current mean</title></rect>' % (
+                L, Y(cur + target), W - L - R, Y(cur - target) - Y(cur + target), fnum(target)))
+        band = [p for p in pts if p.get("hw")]
+        if len(band) >= 2:
+            up = " ".join("%.1f,%.1f" % (X(p[xkey]), Y(p["mean"] + p["hw"])) for p in band)
+            dn = " ".join("%.1f,%.1f" % (X(p[xkey]), Y(p["mean"] - p["hw"])) for p in reversed(band))
+            g.append('<polygon points="%s %s" class="cband" style="fill:%s"/>' % (up, dn, r["color"]))
+        g.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" class="cmean"/>' % (L, W - R, Y(cur), Y(cur)))
+        d = " ".join("%s%.1f,%.1f" % ("M" if i == 0 else "L", X(p[xkey]), Y(p["mean"])) for i, p in enumerate(pts))
+        g.append('<path d="%s" class="ln" style="stroke:%s"/>' % (d, r["color"]))
+        if len(pts) <= 60:
+            g.extend('<circle cx="%.1f" cy="%.1f" r="2.4" style="fill:%s"/>' % (X(p[xkey]), Y(p["mean"]), r["color"]) for p in pts)
+        g.append("</g>")
+        o.extend(g)
+        if r["boot"]:   # the controller's interval now, beside the last point
+            bx = X(pts[-1][xkey]) + 8
+            o.append('<g class="cbr"><line x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f"/><line x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f"/>'
+                     '<line x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f"/><title>controller 95%% interval now: %s to %s eV</title></g>' % (
+                         bx, bx, max(top, Y(r["boot"][1])), min(top + PH, Y(r["boot"][0])), bx - 3, bx + 3, max(top, Y(r["boot"][1])),
+                         max(top, Y(r["boot"][1])), bx - 3, bx + 3, min(top + PH, Y(r["boot"][0])), min(top + PH, Y(r["boot"][0])),
+                         fnum(r["boot"][0]), fnum(r["boot"][1])))
+        o.append('<text x="%d" y="%.1f" class="cml">%s eV</text>' % (W - R + 16, Y(cur) + 4, fnum(cur)))
+        o.append('<text x="%d" y="%d" class="sl" style="fill:%s">%s</text>' % (L + 6, top + 15, r["color"], M.esc(r["name"])))
+        last_hw = pts[-1].get("hw")
+        o.append('<text x="%d" y="%d" class="tk" text-anchor="end">n = %d%s</text>' % (
+            W - R - 6, top + 14, len(pts), (" \u00b7 t \u00b1%s" % fnum(last_hw)) if last_hw else ""))
+    for t in xt:
+        o.append('<text x="%.1f" y="%d" class="tk" text-anchor="middle">%s</text>' % (X(t), H - B + 15, tick_label(t, max(1, xstep))))
+    o.append('<text x="%d" y="%d" class="al" text-anchor="end">%s</text>' % (W - R, H - 2, M.esc(xlab)))
+    o.append("</svg>")
+    return "".join(o)
+
+
 # ---------------------------------------------------------------- the campaign page
 TRACE_RX = re.compile(r"(\d+(?:\.\d+)?)([A-Za-z!]*)(…?)")
 
@@ -786,16 +868,16 @@ def overview_html(v, doc, M):
         o.append('<section class="card"%s><h2>Ed so far</h2>%s<div class="lgd small mut"><span><i class="lgd-pt"></i>closed ladder (first positive)</span>'
                  '<span><i class="lgd-mean"></i>mean</span><span><i class="lgd-band"></i>controller 95%% interval</span>%s</div></section>' % (
                      M.sec("c", "edchart", "Ed so far"), chart, '<span><i class="lgd-held"></i>held, not counted</span>' if any(r["held"] for r in rows) else ""))
-    rm = [{"name": r["name"], "color": r["color"], "pts": [(p.get("n"), p.get("mean")) for p in r["running_mean"] if p.get("n")]} for r in rows]
-    hw = [{"name": r["name"], "color": r["color"], "pts": [(p.get("n"), p.get("hw")) for p in r["running_mean"] if p.get("n") and p.get("hw")]} for r in rows]
-    c1 = pair(line_chart, 480, rm, M, ylab="Running mean Ed", xlab="ladders closed")
-    c2 = pair(line_chart, 480, hw, M, ylab="95% half-width", ylog=True, hline=lk.get("hw"), hlabel=("target ±%s eV" % fnum(lk["hw"])) if lk.get("hw") else "",
-              xlab="ladders closed")
-    if c1 or c2:
-        o.append('<section class="card"%s><h2>Convergence</h2><div class="chg">%s%s</div><p class="small mut">Left: mean Ed (eV) after each closed ladder, '
-                 'in closing order. Right: its descriptive t-based 95%% half-width (eV, log scale) against the target; the stopping rule uses the '
-                 'controller’s own interval, shown above.</p></section>' % (
-                     M.sec("c", "convergence", "Convergence"), ('<div>%s</div>' % c1) if c1 else "", ('<div>%s</div>' % c2) if c2 else ""))
+    conv = pair(conv_chart, 900, rows, M, target=lk.get("hw"), uid=v["name"])
+    if conv:
+        o.append('<section class="card"%s><h2>Convergence <span class="h2n">mean Ed after each closed ladder, in closing order</span></h2>%s'
+                 '<div class="lgd small mut"><span><i class="lgd-ln"></i>running mean</span><span><i class="lgd-cband"></i>t-based 95%% interval (descriptive)</span>'
+                 '<span><i class="lgd-cmean"></i>current mean</span>%s<span><i class="lgd-cbr"></i>controller 95%% interval now (stopping rule)</span></div>'
+                 '<p class="small mut">Every panel uses the same eV scale, so the band widths compare across species. Before 4 ladders the t interval is '
+                 'very wide and is cut at the panel edge. Energies sit on a 2 eV grid and a ladder positive at the 10 eV floor counts as 10 eV, so both '
+                 'intervals are approximate at small n.</p></section>' % (
+                     M.sec("c", "convergence", "Convergence"), conv,
+                     ('<span><i class="lgd-tz"></i>target \u00b1%s eV around the current mean</span>' % fnum(lk["hw"])) if lk.get("hw") else ""))
     return "".join(o)
 
 
@@ -964,6 +1046,11 @@ background:var(--bg)}.ctabs::-webkit-scrollbar{display:none}
 .ch .band{opacity:.24}.ch .pt{opacity:.85}.ch .held{fill:none;stroke:var(--amb);stroke-width:1.8}.ch .mean{stroke:var(--fg);stroke-width:2.2}
 .ch .ln{fill:none;stroke-width:2;stroke-linejoin:round}.ch .tgt{stroke:var(--grn);stroke-dasharray:5 4;stroke-width:1.5}.ch .tl{fill:var(--grn);font-size:11px}
 .chg{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.ch .pfr{fill:none;stroke:var(--line)}.ch .tzone{fill:var(--grn);opacity:.13}.ch .cband{opacity:.2}.ch .cmean{stroke:var(--mut);stroke-dasharray:5 4;stroke-width:1.3}
+.ch .cml{fill:var(--mut);font-size:11px}.ch .cbr line{stroke:var(--fg);stroke-width:1.6;opacity:.8}
+.lgd-ln{width:16px;height:2px;background:var(--mut)}.lgd-cband{width:16px;height:9px;border-radius:2px;background:var(--mut);opacity:.35}
+.lgd-cmean{width:16px;border-top:2px dashed var(--mut)}.lgd-tz{width:16px;height:9px;border-radius:2px;background:var(--grn);opacity:.3}
+.lgd-cbr{width:7px;height:12px;border:1.6px solid var(--fg);border-left:0;border-right:0;position:relative;background:linear-gradient(var(--fg),var(--fg)) center/1.6px 100% no-repeat}
 .lgd{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:6px}.lgd i{display:inline-block;vertical-align:middle;margin-right:5px}
 .lgd-pt{width:8px;height:8px;border-radius:50%;background:var(--mut)}.lgd-mean{width:2px;height:12px;background:var(--fg)}
 .lgd-band{width:16px;height:9px;border-radius:3px;background:var(--mut);opacity:.4}.lgd-held{width:9px;height:9px;border-radius:50%;border:1.8px solid var(--amb)}
