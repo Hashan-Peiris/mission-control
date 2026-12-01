@@ -55,6 +55,66 @@ def ledger_tables():
         return {"_error": str(e)[:200]}
 
 
+def json_keys(obj, depth=0):
+    """Key paths of a JSON value (no values), two levels deep."""
+    if isinstance(obj, dict) and depth < 3:
+        out = []
+        for k, v in list(obj.items())[:60]:
+            out.append(k)
+            out.extend(k + "." + x for x in json_keys(v, depth + 1))
+        return out
+    if isinstance(obj, list) and obj and depth < 3:
+        return ["[]" + ("." + x if x else "") for x in json_keys(obj[0], depth + 1)] or ["[]"]
+    return []
+
+
+def cluster_probe():
+    """Temporary: which keys the ledger's cluster records and one trial manifest use (names only, plus any value under a
+    key that looks like a direction), to find where each ladder's direction is kept."""
+    p = os.path.join(ws, "state", "campaign.sqlite")
+    out = {}
+    try:
+        import sqlite3
+        from urllib.parse import quote
+        con = sqlite3.connect("file:%s?mode=ro" % quote(p), uri=True, timeout=5)
+        try:
+            con.row_factory = sqlite3.Row
+            row = con.execute("SELECT * FROM clusters ORDER BY id LIMIT 1").fetchone()
+            if row is not None:
+                for k in row.keys():
+                    v = row[k]
+                    try:
+                        j = json.loads(v) if isinstance(v, str) and v[:1] in "{[" else None
+                    except ValueError:
+                        j = None
+                    out["clusters." + k] = json_keys(j) if j is not None else type(v).__name__
+                    if j is not None:
+                        hits = {}
+                        def walk(o, path):
+                            if isinstance(o, dict):
+                                for kk, vv in o.items():
+                                    if any(w in kk.lower() for w in ("dir", "uvw", "theta", "phi", "pka", "vec", "orient", "hkl")):
+                                        hits[path + kk] = vv if not isinstance(vv, (dict, list)) or len(json.dumps(vv)) < 200 else "(large)"
+                                    walk(vv, path + kk + ".")
+                        walk(j, "")
+                        if hits:
+                            out["clusters." + k + ":hits"] = hits
+        finally:
+            con.close()
+    except Exception as e:
+        out["_error"] = str(e)[:200]
+    try:
+        base = os.path.join(ws, "runs")
+        first = sorted(os.listdir(base))[0]
+        trial = sorted(d for d in os.listdir(os.path.join(base, first)) if d.startswith("E"))[0]
+        seg = sorted(os.listdir(os.path.join(base, first, trial)))[0]
+        with open(os.path.join(base, first, trial, seg, "manifest.json")) as f:
+            out["manifest.json"] = json_keys(json.load(f))
+    except Exception as e:
+        out["manifest_error"] = str(e)[:200]
+    return out
+
+
 def run_layout():
     """File names (not contents) in the first ladder folder under runs/, two levels deep, to see what each ladder keeps."""
     base = os.path.join(ws, "runs")
@@ -103,7 +163,7 @@ def main():
         return 3
     doc["_notes"] = {rel: n for rel, n in ((rel, note(rel, how, cap)) for rel, how, cap in NOTES) if n}
     doc["_ledger_tables"] = ledger_tables()
-    doc["_run_layout"] = run_layout()
+    doc["_cluster_probe"] = cluster_probe()
     doc["_host_time"] = time.time()   # the host's clock and time zone, to judge the controller heartbeat without clock skew
     doc["_host_utcoffset"] = time.localtime().tm_gmtoff
     try:
