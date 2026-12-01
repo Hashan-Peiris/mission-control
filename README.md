@@ -212,6 +212,44 @@ machine it mentions is busy). A Codex agent waiting on a long background command
 ran below `KEEP_FULL_PCT` (default 90) of its cores over both the last minute and the last 15 minutes becomes an amber
 item, so a run that just ended while the next one starts doesn't count.
 
+## Calculation campaigns
+
+Some work is not one agent session but a production campaign run by its own controller (a ledger, a status file, a
+supervisor writing notes), for example a threshold-energy campaign of hundreds of MD ladders. Mission control can follow
+such a campaign from its own page, even when no agent session is open.
+
+List each campaign on one line of `campaigns.conf` in the shared folder (it names your hosts and folders, so it is never
+committed; `campaigns.example.conf` shows the format):
+
+```
+# name     host     workspace                            minutes   title
+CuNi-Ed    node12   /work/me/cuni_threshold/workspace    30        CuNi FCC threshold energies
+```
+
+When a campaign's refresh is due (every `CAMPAIGN_EVERY` minutes, 30 by default, or the minutes on its line), the
+collector makes **one read-only call** on its host: `lib/campaign_read.py`, fed to `python3 -B - <workspace>`, runs
+the campaign's own exporter `tools/dashboard.py <workspace> --json` and adds its notes files (`status/STATUS.md`,
+`status/ISSUES.md`, the supervisor's log and morning summary, the report). Nothing is written in the workspace and
+nothing keeps running there. A failed read keeps the last good data and is retried after 10 minutes. `mctl campaigns`
+lists the campaigns and how each read went.
+
+Each campaign gets a card on the overview, a pill in the top bar and a page, `campaigns/<name>.html`, built for a phone:
+
+- **Header and Needs you**: state, when it was read and how old the controller's heartbeat was then, and anything that
+  needs you: a pause or auto-pause, a stop or pause file, a heartbeat older than `CAMPAIGN_STALE_MIN` (15 min), held
+  ladders waiting for a decision, early-stop audit misses, GPU-hours near the cap, little free disk, a failed read.
+- **Overview**: the current look and the next one, GPU-hours against the cap, what is running; per species, one square
+  per ladder of the look (filled when closed, amber when held, outlined while it runs), the mean Ed with the
+  controller's 95% interval (the one its stopping rule uses) and the descriptive t-based one, the half-width against
+  the target with a rough count of ladders needed at today's spread; a chart of every closed ladder's Ed; and how the
+  mean and its half-width converge.
+- **Ladders**: every ladder with its trace (energies tried, coloured by outcome), filtered by state and species.
+- **Compute**: GPU-hours over time, every running job by backend with its ladder and energy, jobs and ladders by state.
+- **Notes**: the supervisor's latest entries, the controller's issues and diagnostics (early-stop audit, protocol
+  versions and deviations), protected runs, and the status and report files.
+
+One colour per species, used the same way everywhere; green, amber and red only for status.
+
 ## Terms: what the agents' words mean
 
 Long sessions grow their own vocabulary: model labels, stage names, and ordinary words used in a private sense
@@ -375,6 +413,7 @@ tag to make it yours.
 |---|---|
 | `mctl status` | One-screen text summary of all goals (`--goal NAME` for one) |
 | `mctl goals` | List the goals mission control sees |
+| `mctl campaigns` | List the calculation campaigns in `campaigns.conf` and how their last read went |
 | `mctl open` | Open the dashboard |
 | `mctl peek mlip` | Live tmux screen of a goal (read-only; any unique prefix of the session name works) |
 | `mctl amend --goal mlip "force target applies to bcc too"` | Add a dated amendment to that goal's contract |
@@ -437,7 +476,8 @@ Mission control reads session logs, the tmux screen (`capture-pane`), `squeue`/`
 and node load. It acts only when you press a button on its pages (or run the matching `mctl` command):
 it types a message you send, presses Esc for Interrupt, starts a session you set up in the New session
 dialog, or ends a session after you type its name. It never submits or cancels jobs, never logs in by
-itself and never contacts a host listed in `NEVER_CONTACT`. Each cycle sends a few hundred KB.
+itself and never contacts a host listed in `NEVER_CONTACT`. Each cycle sends a few hundred KB. A calculation campaign adds one read-only call
+per campaign every 30 minutes (about 30 to 100 KB).
 
 ## Developing
 
