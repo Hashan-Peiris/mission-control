@@ -874,9 +874,12 @@ def notes_html(doc, c, M):
         o.append('<section class="card"%s><h2>Supervisor <span class="h2n">%s</span></h2>' % (
             M.sec("c", "supervisor", "Supervisor"), ("log written %s" % M.ago(sup["mtime"])) if sup else ""))
         if sup:
-            ents, older = note_entries(sup.get("text"), 3)
-            for i, e in enumerate(ents):
-                o.append('<div class="mb note%s">%s</div>' % (" first" if i == 0 else "", M.md(e.strip())))
+            ents, older = note_entries(sup.get("text"), 4)
+            if ents:   # the newest entry in full, the few before it folded
+                o.append('<div class="mb note first">%s</div>' % M.md(ents[0].strip()))
+            if len(ents) > 1:
+                o.append('<details class="sub2"><summary>%d earlier entr%s</summary>%s</details>' % (len(ents) - 1, "y" if len(ents) == 2 else "ies", "".join(
+                    '<div class="mb note">%s</div>' % M.md(e.strip()) for e in ents[1:])))
             if older or sup.get("cut"):
                 o.append('<p class="small mut">%s older entr%s in design/SUPERVISOR_LOG.md on %s.</p>' % (
                     "More" if sup.get("cut") else str(older), "ies" if (older != 1 or sup.get("cut")) else "y", M.esc(c["host"])))
@@ -930,7 +933,8 @@ def notes_html(doc, c, M):
 
 # ---------------------------------------------------------------- page furniture
 CSS = """
-.np.cp{border-radius:8px}.cdia{width:9px;height:9px;border-radius:2px;transform:rotate(45deg);background:var(--grn);display:inline-block;flex:none}
+.np.cp{border-radius:8px}.psep{width:1px;height:18px;background:var(--line);margin:0 4px;flex:none}
+@media (max-width:640px){.sw>.hgrp{flex:none}}.cdia{width:9px;height:9px;border-radius:2px;transform:rotate(45deg);background:var(--grn);display:inline-block;flex:none}
 .cdia.amber{background:var(--amb)}.cdia.red{background:var(--red)}.cdia.gray{background:var(--faint)}
 .ccard{display:block;text-decoration:none;color:inherit;background:color-mix(in srgb,var(--teal) 7%,var(--card));border:1px solid color-mix(in srgb,var(--teal) 30%,transparent);
 border-top:3px solid var(--teal);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow);transition:border-color .15s,transform .15s}

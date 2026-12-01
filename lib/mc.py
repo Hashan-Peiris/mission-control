@@ -3963,11 +3963,13 @@ def appbar(nav, cur=None, where="root", conv=False, collected=None):
         parts.append('<details class="allsess"><summary title="Every session, by machine">All %d %s</summary><div class="allp">%s</div></details>' % (
             len(nav), counts, "".join('<div class="ahost">%s</div>' % group(h, groups[h]) for h in order)))
     if CAMP and CAMPAIGNS:   # calculation campaigns first (few, and reachable on a phone without scrolling the bar)
-        cps = CAMP.nav_items(CAMPAIGNS)
-        parts.insert(0, '<span class="hgrp">%s</span>' % "".join(
-            '<a class="np cp%s" href="%s%s.html" title="Campaign: %s"><span class="cdia %s"></span>%s</a>' % (
-                " cur" if cur == "campaign:" + c["name"] else "", cpre, esc(c["name"]), esc(c["title"]),
-                "gray" if c["dim"] else {"red": "red", "amber": "amber"}.get(c["sev"], ""), esc(trunc(c["name"], 24))) for c in cps))
+        cph = "".join('<a class="np cp%s" href="%s%s.html" title="Campaign: %s"><span class="cdia %s"></span>%s</a>' % (
+            " cur" if cur == "campaign:" + c["name"] else "", cpre, esc(c["name"]), esc(c["title"]),
+            "gray" if c["dim"] else {"red": "red", "amber": "amber"}.get(c["sev"], ""), esc(trunc(c["name"], 24))) for c in CAMP.nav_items(CAMPAIGNS))
+        if parts and parts[0].startswith('<span class="hgrp">'):   # same row-wrapping group as the first machine's sessions
+            parts[0] = parts[0].replace('<span class="hgrp">', '<span class="hgrp">' + cph + '<i class="psep"></i>', 1)
+        else:
+            parts.insert(0, '<span class="hgrp">%s</span>' % cph)
     newb = ('<button class="pill newb" id="mc-new" type="button" title="Start a new agent session in tmux">+ New session</button>'
             if LAUNCH.get("hosts") else "")
     return ('<div class="appbar"><div class="in"><a class="brand" href="%s"><i></i><span>Mission control</span></a><nav class="sw">%s</nav>%s%s</div></div>%s' % (
