@@ -599,7 +599,7 @@ def line_chart(series, M, W=480, H=210, ylab="", ylog=False, hline=None, hlabel=
     return "".join(o)
 
 
-def conv_chart(rows, M, W=480, target=None, xkey="n", xlab="ladders closed", uid="c"):
+def conv_chart(rows, M, W=480, target=None, xkey="n", xlab="ladders closed", uid="c", ph=None):
     """Convergence, one panel per species on the same eV scale: running mean (line), its descriptive t-based 95% interval
     (band), the current mean (dashed), the target half-width around it (green), and the controller's 95% interval now
     (bracket at the right). The band before 4 ladders is clipped to the panel (at n = 2 the t interval is huge)."""
@@ -624,7 +624,7 @@ def conv_chart(rows, M, W=480, target=None, xkey="n", xlab="ladders closed", uid
                 span = max(span, (abs(p["mean"] - cur) + p["hw"]) * 1.05)
         if r["boot"]:
             span = max(span, abs(r["boot"][0] - cur) * 1.1, abs(r["boot"][1] - cur) * 1.1)
-    L, R, T, B, PH, GAP = 55, 64, 6, 28, (104 if W < 500 else 112), 10
+    L, R, T, B, PH, GAP = 55, 64, 6, 28, ph or (104 if W < 500 else 112), 10
     H = T + len(ser) * PH + (len(ser) - 1) * GAP + B
     X = lambda v: L + (float(v) - x0) / (x1 - x0) * (W - L - R)  # noqa: E731
     o = [svg_open(W, H, "Running mean Ed (eV) against " + xlab)]
@@ -674,12 +674,93 @@ def conv_chart(rows, M, W=480, target=None, xkey="n", xlab="ladders closed", uid
         o.append('<text x="%d" y="%d" class="sl" style="fill:%s">%s</text>' % (L + 6, top + 15, r["color"], M.esc(r["name"])))
         last_hw = pts[-1].get("hw")
         o.append('<text x="%d" y="%d" class="tk" text-anchor="end">n = %d%s</text>' % (
-            W - R - 6, top + 14, len(pts), (" \u00b7 t \u00b1%s" % fnum(last_hw)) if last_hw else ""))
+            W - R - 6, top + 14, pts[-1][xkey], (" \u00b7 t \u00b1%s" % fnum(last_hw)) if last_hw else ""))
     for t in xt:
         o.append('<text x="%.1f" y="%d" class="tk" text-anchor="middle">%s</text>' % (X(t), H - B + 15, tick_label(t, max(1, xstep))))
     o.append('<text x="%d" y="%d" class="al" text-anchor="end">%s</text>' % (W - R, H - 2, M.esc(xlab)))
     o.append("</svg>")
     return "".join(o)
+
+
+T975 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
+        2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042]
+
+
+def t975(df):
+    """Two-sided 95% Student t quantile for df >= 1 (table to 30, interpolated in 1/df; Cornish-Fisher above)."""
+    if df is None or df < 1:
+        return None
+    if df <= 30:
+        lo = int(math.floor(df))
+        if lo == df or lo >= 30:
+            return T975[lo - 1]
+        a, b = T975[lo - 1], T975[lo]
+        f = (1.0 / lo - 1.0 / df) / (1.0 / lo - 1.0 / (lo + 1))
+        return a + (b - a) * f
+    z = 1.959964
+    return z + (z ** 3 + z) / (4 * df) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * df ** 2) + \
+        (3 * z ** 7 + 19 * z ** 5 + 17 * z ** 3 - 15 * z) / (384 * df ** 3)
+
+
+def species_values(r):
+    """A species' counted Ed values in closing order, recovered from its running mean (n m_n - (n-1) m_(n-1)), so the
+    pooled view counts exactly the ladders the per-species view counts."""
+    out, prev = [], 0.0
+    for p in r["running_mean"]:
+        n, m = p.get("n"), p.get("mean")
+        if not isinstance(n, int) or not isinstance(m, (int, float)) or n != len(out) + 1:
+            return None
+        out.append((p.get("t") or 0, round(n * m - (n - 1) * prev, 3)))
+        prev = m
+    return out
+
+
+def pooled_series(rows):
+    """Alloy-average Ed after each closed ladder of any species: the mean of the species means (equal weight per species,
+    as in an equiatomic alloy), with a Welch t 95% half-width once every species has 2 ladders. x = directions completed."""
+    seqs = []
+    for r in rows:
+        v = species_values(r)
+        if v is None:
+            return []
+        seqs.append(v)
+    events = sorted((t, k, val) for k, seq in enumerate(seqs) for t, val in seq)
+    vals = [[] for _ in seqs]
+    pts = []
+    for i, (t, k, val) in enumerate(events, 1):
+        vals[k].append(val)
+        if not all(vals):
+            continue
+        means = [sum(v) / len(v) for v in vals]
+        p = {"n": i, "mean": sum(means) / len(means), "hw": None}
+        if all(len(v) >= 2 for v in vals):
+            var = [sum((x - m) ** 2 for x in v) / (len(v) - 1) / len(v) for v, m in zip(vals, means)]   # s_i^2 / n_i
+            se2 = sum(var) / len(var) ** 2
+            den = sum((w / len(var) ** 2) ** 2 / (len(v) - 1) for w, v in zip(var, vals))
+            df = (se2 ** 2 / den) if den > 0 else None
+            tq = t975(df) if df else None
+            if tq and se2 > 0:
+                p["hw"], p["df"] = tq * math.sqrt(se2), df
+        pts.append(p)
+    return pts
+
+
+def direction_count(rows, doc):
+    """(counted ladders, distinct directions among them) from the read's `_directions`; None when unknown."""
+    dirs = doc.get("_directions") if isinstance(doc.get("_directions"), dict) else None
+    ids = [p.get("id") for r in rows for p in r["running_mean"]]
+    if not dirs or not ids or any(str(i) not in dirs for i in ids):
+        return None
+    return len(ids), len({tuple(round(x, 5) for x in dirs[str(i)]) for i in ids})
+
+
+def alloy_chart(rows, M, W=480, target=None, uid="c", xlab="directions completed, all species"):
+    pts = pooled_series(rows)
+    if len(pts) < 2:
+        return ""
+    fake = {"name": "All species", "color": "var(--fg)", "running_mean": pts, "boot": None}
+    svg = conv_chart([fake], M, W=W, target=target, xlab=xlab, uid=uid + "-all", ph=170 if W >= 500 else 160)
+    return svg.replace(">Running mean Ed (eV)</text>", ">Alloy-average Ed (eV)</text>", 1)
 
 
 # ---------------------------------------------------------------- the campaign page
@@ -872,6 +953,12 @@ def overview_html(v, doc, M):
                  '<span><i class="lgd-mean"></i>mean</span><span><i class="lgd-band"></i>controller 95%% interval</span>%s</div></section>' % (
                      M.sec("c", "edchart", "Ed so far"), chart, '<span><i class="lgd-held"></i>held, not counted</span>' if any(r["held"] for r in rows) else ""))
     conv = pair(conv_chart, 900, rows, M, target=lk.get("hw"), uid=v["name"])
+    dc = direction_count(rows, doc)
+    repeats = bool(dc and dc[1] < dc[0])
+    alloy = pair(alloy_chart, 900, rows, M, target=lk.get("hw"), uid=v["name"],
+                 xlab="ladders closed, all species" if repeats else "directions completed, all species") if len(rows) > 1 else ""
+    dtext = ("Each closed ladder is one recoil direction (%d ladders, %d distinct directions). " % dc) if dc and not repeats else \
+        (("The %d closed ladders share %d distinct directions, so the axis counts ladders. " % dc) if dc else "Each closed ladder is one recoil direction. ")
     if conv:
         o.append('<section class="card"%s><h2>Convergence <span class="h2n">mean Ed after each closed ladder, in closing order</span></h2>%s'
                  '<div class="lgd small mut"><span><i class="lgd-ln"></i>running mean</span><span><i class="lgd-cband"></i>t-based 95%% interval (descriptive)</span>'
@@ -881,6 +968,13 @@ def overview_html(v, doc, M):
                  'intervals are approximate at small n.</p></section>' % (
                      M.sec("c", "convergence", "Convergence"), conv,
                      ('<span><i class="lgd-tz"></i>target \u00b1%s eV around the current mean</span>' % fnum(lk["hw"])) if lk.get("hw") else ""))
+    if alloy:
+        o.append('<section class="card"%s><h2>Alloy average <span class="h2n">equal weight per species</span></h2>%s'
+                 '<p class="small mut">%sThe line is the mean of the '
+                 'species means after each ladder of any species; the band is a Welch t 95%% interval from every species\u2019 spread, so the '
+                 'species with the fewest ladders sets most of its width. The green zone is the per-species \u00b1%s eV target around the '
+                 'current alloy mean, for reference only: the stopping rule works per species. Held ladders are left out, as in the species '
+                 'means.</p></section>' % (M.sec("c", "alloy", "Alloy average"), alloy, M.esc(dtext), fnum(lk.get("hw") or 0)))
     return "".join(o)
 
 
