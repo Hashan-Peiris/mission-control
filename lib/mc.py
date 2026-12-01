@@ -3929,8 +3929,9 @@ def hue(key):
 
 def appbar(nav, cur=None, where="root", conv=False, collected=None):
     """Sticky bar on every page: every agent session, grouped by host, one click away."""
-    pre = "goals/" if where == "root" else ""
+    pre = {"root": "goals/", "campaigns": "../goals/"}.get(where, "")
     home = "dashboard.html" if where == "root" else "../dashboard.html"
+    cpre = {"root": "campaigns/", "campaigns": ""}.get(where, "../campaigns/")
     order, groups = [], {}
     for n in nav:
         h = n.get("node") or "?"
@@ -3961,6 +3962,12 @@ def appbar(nav, cur=None, where="root", conv=False, collected=None):
         counts = "".join('<span class="dot %s"></span>%d' % (c, sev.count(c)) for c in ("red", "amber") if sev.count(c))
         parts.append('<details class="allsess"><summary title="Every session, by machine">All %d %s</summary><div class="allp">%s</div></details>' % (
             len(nav), counts, "".join('<div class="ahost">%s</div>' % group(h, groups[h]) for h in order)))
+    if CAMP and CAMPAIGNS:   # calculation campaigns first (few, and reachable on a phone without scrolling the bar)
+        cps = CAMP.nav_items(CAMPAIGNS)
+        parts.insert(0, '<span class="hgrp">%s</span>' % "".join(
+            '<a class="np cp%s" href="%s%s.html" title="Campaign: %s"><span class="cdia %s"></span>%s</a>' % (
+                " cur" if cur == "campaign:" + c["name"] else "", cpre, esc(c["name"]), esc(c["title"]),
+                "gray" if c["dim"] else {"red": "red", "amber": "amber"}.get(c["sev"], ""), esc(trunc(c["name"], 24))) for c in cps))
     newb = ('<button class="pill newb" id="mc-new" type="button" title="Start a new agent session in tmux">+ New session</button>'
             if LAUNCH.get("hosts") else "")
     return ('<div class="appbar"><div class="in"><a class="brand" href="%s"><i></i><span>Mission control</span></a><nav class="sw">%s</nav>%s%s</div></div>%s' % (
@@ -4027,6 +4034,7 @@ def launch_dialog():
 
 LAUNCH = {}   # what the "New session" dialog offers (also written to state/launch.json for open pages)
 REDS = []     # every red alert right now, for desktop notifications
+CAMPAIGNS = []   # calculation campaigns (campaigns.conf), for the top bar, the overview and their pages
 
 
 def _windows(rl_items, t):
@@ -4408,6 +4416,14 @@ def analyze():
         pass
     REDS = [{"k": x["key"] + ":" + f["key"], "t": "%s: %s" % (x["session"], f["title"])} for x in real for f in x["flags"] if f["sev"] == "red"]
     REDS += [{"k": f["key"], "t": f["title"]} for f in shared["conn_flags"] if f.get("sev") == "red"]
+    global CAMPAIGNS
+    CAMPAIGNS = []
+    if CAMP:
+        try:
+            CAMPAIGNS = CAMP.views(sys.modules[__name__])
+            REDS += CAMP.reds(CAMPAIGNS)
+        except Exception as e:
+            sys.stderr.write("campaigns: %s\n" % e)
     for x in real:
         x["nav"] = nav
         wjson(os.path.join(STATE, "goals", x["key"] + ".json"), x)
@@ -4418,6 +4434,11 @@ def analyze():
                 write_conv_page(x, nav)
             except Exception as e:
                 sys.stderr.write("conversation page %s: %s\n" % (x["key"], e))
+    if CAMP:
+        try:
+            CAMP.write_pages(CAMPAIGNS, nav, shared.get("collected"), sys.modules[__name__])
+        except Exception as e:
+            sys.stderr.write("campaign pages: %s\n" % e)
     snaps = real + [x for x in snaps if x.get("pseudo")]
     keep = {x["key"] for x in real}
     keep_conv = {x["key"] for x in real if (x.get("conv") or {}).get("page")}
@@ -4436,6 +4457,11 @@ def analyze():
         sys.stderr.write("cleanup: %s\n" % e)
     ov = overview(shared, snaps)
     ov["nav"] = nav
+    if CAMP and CAMPAIGNS:
+        try:
+            ov["campaigns"] = CAMP.brief(CAMPAIGNS)
+        except Exception as e:
+            sys.stderr.write("campaign summary: %s\n" % e)
     wjson(os.path.join(STATE, "snapshot.json"), ov)
     with open(os.path.join(MC_DIR, "dashboard.html"), "w", encoding="utf-8") as f:
         f.write(render_overview(ov))
@@ -4647,6 +4673,11 @@ def render_overview(ov):
         o.append("</section>")
     else:
         o.append('<div class="quiet"><span class="dot"></span>Nothing needs you right now.</div>')
+    if CAMP and CAMPAIGNS:
+        try:
+            o.append(CAMP.overview_block(CAMPAIGNS, sys.modules[__name__]))
+        except Exception as e:
+            sys.stderr.write("campaign cards: %s\n" % e)
     if not goals:
         o.append('<div class="card"><div class="empty">No Codex or Claude session is running on the hosts mission control can see.</div></div>')
     for h in hosts_with:
@@ -5199,7 +5230,7 @@ function swap(h){
  [].forEach.call(nm.querySelectorAll('details'),function(x,i){var k=x.getAttribute('data-sec')||('#'+i);if(k in open)x.open=open[k];});
  var sb=document.getElementById('sendbox'),nsb=nm.querySelector('#sendbox');if(sb&&nsb)nsb.parentNode.replaceChild(sb,nsb);   // keeps what you typed
  om.parentNode.replaceChild(nm,om);
- applyX();if(window.mcHideScan)window.mcHideScan();if(window.mcNotify)window.mcNotify();if(window.mcPendPaint)window.mcPendPaint();if(window.mcTermsInit)window.mcTermsInit();window.scrollTo(0,y);
+ applyX();if(window.mcAfterSwap)window.mcAfterSwap();if(window.mcHideScan)window.mcHideScan();if(window.mcNotify)window.mcNotify();if(window.mcPendPaint)window.mcPendPaint();if(window.mcTermsInit)window.mcTermsInit();window.scrollTo(0,y);
  if(aid){var e=document.getElementById(aid);if(e&&document.activeElement!==e){try{e.focus({preventScroll:true});if(s0!==null)e.setSelectionRange(s0,s1);}catch(_){}}}
  return true;}
 function pull(){if(inflight)return inflight;
@@ -5560,7 +5591,14 @@ window.mcNotify();
 </script>"""
 
 # Pages carry a fingerprint of their code, so an open page reloads fully (rather than swapping content) after an update.
-BUILD = hashlib.md5((CSS + CONV_CSS + CONV_JS + HIDE_JS + FRESH_JS + REFRESH_JS + PEND_JS + SEND_JS + TOOLS_JS + TERMS_JS).encode("utf-8")).hexdigest()[:12]
+try:   # calculation campaigns (lib/campaigns.py): optional, so a problem there never stops the dashboard
+    import campaigns as CAMP
+    CSS += CAMP.CSS
+except Exception as e:  # noqa
+    CAMP = None
+    sys.stderr.write("campaigns: %s\n" % e)
+BUILD = hashlib.md5((CSS + CONV_CSS + CONV_JS + HIDE_JS + FRESH_JS + REFRESH_JS + PEND_JS + SEND_JS + TOOLS_JS + TERMS_JS
+                     + (CAMP.JS if CAMP else "")).encode("utf-8")).hexdigest()[:12]
 HEAD_META += '<meta name="mc-build" content="%s">' % BUILD
 
 
@@ -6276,6 +6314,20 @@ def cmd_summary():
         if pb:
             print("  real progress: %s%s" % (("%s, %s" % (ago(pb["t"]), pb["short"])) if pb.get("t") else "none seen yet",
                                              (" \u00b7 milestones %d/%d" % (pb["ms_done"], pb["ms_total"])) if pb.get("ms_total") else ""))
+    for cp in ov.get("campaigns") or []:   # calculation campaigns (campaigns.conf)
+        print("Campaign %s  (%s)" % (trunc(cp.get("title") or cp["name"], 70), cp["name"]))
+        bits = [cp.get("state") or "?"]
+        if cp.get("look"):
+            bits.append("%s, %s/%s ladders closed" % (cp["look"], cp.get("closed"), cp.get("of")))
+        if cp.get("species"):
+            bits.append(", ".join(cp["species"]))
+        if isinstance(cp.get("gpu_h"), (int, float)):
+            bits.append("%.0f%s GPU-h" % (cp["gpu_h"], (" of %.0f" % cp["gpu_cap"]) if cp.get("gpu_cap") else ""))
+        bits.append("read %s" % ago(cp.get("read")))
+        print("  " + " \u00b7 ".join(bits))
+        for it in cp.get("items") or []:
+            if it["sev"] != "info":
+                print("  [%s] %s" % (it["sev"].upper(), it["title"]))
     for r in ov["resources"]:
         print("  %-9s %s" % (r["name"], ("%dR %dPD, %d cores" % (r["running"], r["pending"], r["cores"])) if r["ok"] else "unreachable"))
     c = ov["compute"]

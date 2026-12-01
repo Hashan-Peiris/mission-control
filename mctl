@@ -377,12 +377,12 @@ collect() {
   # Calculation campaigns (campaigns.conf): one read-only command on the campaign's host when its refresh is due
   # (every 30 min by default). The answer goes to state/campaigns/; a failed read keeps the last good one.
   if [ -f "$MC_DIR/campaigns.conf" ]; then
-    local cn ch cargs
-    while IFS=$'\t' read -r cn ch cargs; do
-      [ -n "$cn" ] && [ -n "$cargs" ] || continue
+    local cn ch cin cargs
+    while IFS=$'\t' read -r cn ch cin cargs; do
+      [ -n "$cn" ] && [ -n "$cargs" ] && [ -f "$cin" ] || continue
       is_never "$ch" && continue
       ( t=$SECONDS; IFS=$'\t' read -r -a cv <<< "$cargs"
-        run_node "$ch" "${cv[@]}" < /dev/null > "$dir/campaign_$cn.json" 2> "$dir/campaign_$cn.err"; rc=$?
+        run_node "$ch" "${cv[@]}" < "$cin" > "$dir/campaign_$cn.json" 2> "$dir/campaign_$cn.err"; rc=$?
         $PY "$MC_DIR/lib/mc.py" campaign-store "$cn" "$rc" "$dir/campaign_$cn.json" "$dir/campaign_$cn.err" "$((SECONDS - t))"
         echo "campaign:$cn $rc $((SECONDS - t))" >> "$dir/status" ) &
     done < <($PY "$MC_DIR/lib/mc.py" campaign-plan 2> /dev/null)
