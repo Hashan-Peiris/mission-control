@@ -1611,29 +1611,33 @@ def label_sessions(sessions):
 
 
 def conn_problem(name, msg):
+    """Connection trouble seen by the collector. Every PC shows the same pages, so name the machine that has it."""
     m = (msg or "").lower()
+    pc = LOCAL_NAME   # the analyzer runs on the collector, so this is the machine whose connections these are
     if "can't look up" in m or "temporary failure in name resolution" in m:
-        return ("red", "No connection to %s: this PC can't look up cluster addresses" % name,
-                "DNS isn't working inside WSL (common after a reboot or a VPN change), so %s can't connect either. "
-                "In Windows PowerShell run: wsl --shutdown. Reopen Ubuntu (mission control restarts by itself) and run %s. "
-                "If it happens after every reboot, put dnsTunneling=true under [wsl2] in C:\\Users\\<you>\\.wslconfig, then wsl --shutdown once."
-                % (CFG["connect"], CFG["connect"]), True)
+        return ("red", "No connection to %s: %s can't look up cluster addresses" % (name, pc),
+                "DNS isn't working inside WSL on %s (common after a reboot, sleep or a VPN change), so %s can't connect "
+                "either. On %s, in Windows PowerShell run: wsl --shutdown. Reopen Ubuntu (mission control restarts by itself) "
+                "and run %s. If it happens after every reboot, put dnsTunneling=true under [wsl2] in "
+                "C:\\Users\\<you>\\.wslconfig, then wsl --shutdown once." % (pc, CFG["connect"], pc, CFG["connect"]), True)
     if "no shared connection" in m or "no shared skipjack connection" in m:
         return ("red", "No shared connection to %s" % name,
-                "Run %s in WSL. Mission control never logs in by itself; it picks the connection up on its next cycle." % CFG["connect"], True)
+                "Run %s in WSL on %s. Mission control never logs in by itself; it picks the connection up on its next cycle."
+                % (CFG["connect"], pc), True)
     if "connection reset by peer" in m or "kex_exchange_identification" in m:
-        return ("red", "%s is refusing connections from this machine" % name,
+        return ("red", "%s is refusing connections from %s" % (name, pc),
                 "Often a temporary lockout after repeated failed logins, or maintenance. It usually clears by itself; "
                 "if %s also fails, wait a while before retrying." % CFG["connect"], True)
     if any(k in m for k in ("permission denied", "authentication", "host key verification", "too many authentication")):
         return ("red", "No shared connection to %s" % name,
-                "Run %s in WSL. Mission control picks the connection up on its next cycle (within %d min)." % (CFG["connect"], CFG["interval"]), True)
+                "Run %s in WSL on %s. Mission control picks the connection up on its next cycle (within %d min)."
+                % (CFG["connect"], pc, CFG["interval"]), True)
     if any(k in m for k in ("timed out", "timeout", "banner exchange")):
         return ("amber", "%s isn't answering" % name,
                 "It timed out, so this is on the cluster or network side (%s hits the same). Mission control keeps retrying." % CFG["connect"], False)
     if any(k in m for k in ("no route to host", "could not resolve", "name or service not known", "connection refused", "network is unreachable")):
-        return ("red", "%s is unreachable" % name, "", True)
-    return ("red", "Can't reach %s" % name, "Run %s in WSL. Mission control retries on its next cycle." % CFG["connect"], True)
+        return ("red", "%s is unreachable from %s" % (name, pc), "", True)
+    return ("red", "Can't reach %s" % name, "Run %s in WSL on %s. Mission control retries on its next cycle." % (CFG["connect"], pc), True)
 
 
 def load_shared():
