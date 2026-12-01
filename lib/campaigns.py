@@ -624,10 +624,11 @@ def conv_chart(rows, M, W=480, target=None, xkey="n", xlab="ladders closed", uid
                 span = max(span, (abs(p["mean"] - cur) + p["hw"]) * 1.05)
         if r["boot"]:
             span = max(span, abs(r["boot"][0] - cur) * 1.1, abs(r["boot"][1] - cur) * 1.1)
-    L, R, T, B, PH, GAP = 40, 64, 6, 28, (104 if W < 500 else 112), 10
+    L, R, T, B, PH, GAP = 55, 64, 6, 28, (104 if W < 500 else 112), 10
     H = T + len(ser) * PH + (len(ser) - 1) * GAP + B
     X = lambda v: L + (float(v) - x0) / (x1 - x0) * (W - L - R)  # noqa: E731
-    o = [svg_open(W, H, "Convergence of the mean Ed")]
+    o = [svg_open(W, H, "Running mean Ed (eV) against " + xlab)]
+    o.append('<text class="yaxis" transform="translate(13 %.1f) rotate(-90)" text-anchor="middle">Running mean Ed (eV)</text>' % ((H - B) / 2.0))
     xt, xstep = nice_ticks(x0, x1, 6 if W >= 500 else 4)
     xt = [t for t in xt if x0 <= t <= x1 and abs(t - round(t)) < 1e-9]
     for k, (r, pts) in enumerate(ser):
@@ -789,12 +790,14 @@ def page_html(v, nav, collected, M):
     nrun = sum(x for x in (doc.get("running_by_backend") or {}).values() if isinstance(x, (int, float)))
     tabs = [("overview", "Overview", ""), ("ladders", "Ladders", str(len(doc.get("ladders") or []))),
             ("compute", "Compute", str(nrun) if nrun else ""), ("notes", "Notes", "")]
-    o.append('<nav class="ctabs">%s</nav>' % "".join('<a href="#%s"%s>%s%s</a>' % (k, ' class="on"' if k == "overview" else "", lab,
-                                                                                    (' <span class="tn2">%s</span>' % n) if n else "") for k, lab, n in tabs))
-    o.append('<div data-tab="overview">%s</div>' % overview_html(v, doc, M))
-    o.append('<div data-tab="ladders" hidden>%s</div>' % ladders_html(doc, rows, lad_html, counts, M))
-    o.append('<div data-tab="compute" hidden>%s</div>' % compute_html(doc, rows, M))
-    o.append('<div data-tab="notes" hidden>%s</div>' % notes_html(doc, c, M))
+    o.append('<nav class="ctabs" role="tablist" aria-label="Campaign views">%s</nav>' % "".join(
+        '<a id="tab-%s" href="#%s" role="tab" aria-controls="%s" aria-selected="%s"%s>%s%s</a>' % (
+            k, k, k, "true" if k == "overview" else "false", ' class="on"' if k == "overview" else ' tabindex="-1"', lab,
+            (' <span class="tn2">%s</span>' % n) if n else "") for k, lab, n in tabs))
+    panels = (("overview", overview_html(v, doc, M)), ("ladders", ladders_html(doc, rows, lad_html, counts, M)),
+              ("compute", compute_html(doc, rows, M)), ("notes", notes_html(doc, c, M)))
+    o.extend('<div id="%s" data-tab="%s" role="tabpanel" aria-labelledby="tab-%s" tabindex="0"%s>%s</div>' % (
+        k, k, k, "" if k == "overview" else " hidden", body) for k, body in panels)
     o.append(foot_html(c, M) + "</main>%s%s%s%s</body></html>" % (M.HIDE_JS, M.REFRESH_JS, M.TOOLS_JS, CAMP_JS))
     return "".join(o)
 
@@ -1037,15 +1040,16 @@ background:var(--bg)}.ctabs::-webkit-scrollbar{display:none}
 .ctabs a{padding:9px 14px 8px;font-size:14px;color:var(--mut);text-decoration:none;border-bottom:2px solid transparent;white-space:nowrap}
 .ctabs a:hover{color:var(--fg)}.ctabs a.on{color:var(--fg);border-bottom-color:var(--teal);font-weight:600}.tn2{font-size:11.5px;color:var(--faint);font-weight:500}
 .cpage{background:radial-gradient(900px 340px at 50% -150px,color-mix(in srgb,var(--teal) 20%,transparent),transparent 72%) no-repeat,var(--bg)}
+.cpage header>.chips{flex:0 0 auto}
 .cpage h1{color:color-mix(in srgb,var(--teal) 70%,var(--fg))}
 .spr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:6px 20px;padding:11px 0;border-top:1px solid var(--line);font-size:13.5px}
 .card h2+.spr{border-top:0}.spa{display:flex;gap:10px;align-items:flex-start}.spn.big{font-size:15px;width:44px;flex:none}.spp{min-width:0}
 .hwm{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}.hwm .bar{width:84px;flex:none}.hwm .bar i{background:var(--teal)}.hwm .bar i.eff{background:var(--grn)}
 .ch{width:100%;height:auto;display:block}.chm{display:none}.ch text{font-family:inherit}.ch .gl{stroke:var(--line)}.ch .tk{fill:var(--mut);font-size:11px}
-.ch .al{fill:var(--faint);font-size:11px}.ch .sl{font-size:13px;font-weight:650}.ch .sl2{font-size:12px;font-weight:650;paint-order:stroke;stroke:var(--card);stroke-width:3px}
+.ch .yaxis{fill:var(--fg);font-size:12px;font-weight:600}.ch .al{fill:var(--faint);font-size:11px}.ch .sl{font-size:13px;font-weight:650}.ch .sl2{font-size:12px;font-weight:650;paint-order:stroke;stroke:var(--card);stroke-width:3px}
 .ch .band{opacity:.24}.ch .pt{opacity:.85}.ch .held{fill:none;stroke:var(--amb);stroke-width:1.8}.ch .mean{stroke:var(--fg);stroke-width:2.2}
 .ch .ln{fill:none;stroke-width:2;stroke-linejoin:round}.ch .tgt{stroke:var(--grn);stroke-dasharray:5 4;stroke-width:1.5}.ch .tl{fill:var(--grn);font-size:11px}
-.chg{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.chg{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:12px}
 .ch .pfr{fill:none;stroke:var(--line)}.ch .tzone{fill:var(--grn);opacity:.13}.ch .cband{opacity:.2}.ch .cmean{stroke:var(--mut);stroke-dasharray:5 4;stroke-width:1.3}
 .ch .cml{fill:var(--mut);font-size:11px}.ch .cbr line{stroke:var(--fg);stroke-width:1.6;opacity:.8}
 .lgd-ln{width:16px;height:2px;background:var(--mut)}.lgd-cband{width:16px;height:9px;border-radius:2px;background:var(--mut);opacity:.35}
@@ -1076,9 +1080,11 @@ background:var(--bg)}.ctabs::-webkit-scrollbar{display:none}
 JS = r"""<script>
 (function(){
 // Campaign page: tabs (kept in the address, so a refresh or a shared link opens the same tab) and the ladder filters.
-function cur(){var h=location.hash.slice(1);return h&&document.querySelector('[data-tab="'+h+'"]')?h:'overview';}
+// When the page's shared refresh script also drives the tabs, both follow the same rule and a click it handled is skipped.
+function cur(){var e=document.getElementById(location.hash.slice(1)),p=e&&e.closest('[data-tab]');return p?p.getAttribute('data-tab'):'overview';}
 function show(t){[].forEach.call(document.querySelectorAll('[data-tab]'),function(p){p.hidden=p.getAttribute('data-tab')!==t;});
- [].forEach.call(document.querySelectorAll('.ctabs a'),function(a){a.classList.toggle('on',a.getAttribute('href')==='#'+t);});}
+ [].forEach.call(document.querySelectorAll('.ctabs a'),function(a){var on=a.getAttribute('href')==='#'+t;a.classList.toggle('on',on);
+  a.setAttribute('aria-selected',String(on));a.tabIndex=on?0:-1;});}
 var F={f:'all',s:''};try{F=JSON.parse(sessionStorage.getItem('mcc:'+location.pathname))||F;}catch(_){}
 function filt(){var n=0;[].forEach.call(document.querySelectorAll('.lrow2'),function(r){
   var ok=(F.f==='all'||r.getAttribute('data-st')===F.f)&&(!F.s||r.getAttribute('data-sp')===F.s);r.hidden=!ok;if(ok)n++;});
@@ -1087,6 +1093,7 @@ function filt(){var n=0;[].forEach.call(document.querySelectorAll('.lrow2'),func
   c.classList.toggle('on',f?f===F.f:s===F.s);});}
 document.addEventListener('click',function(e){
  var a=e.target.closest&&e.target.closest('.ctabs a');
+ if(a&&e.defaultPrevented)return;
  if(a){e.preventDefault();var t=a.getAttribute('href').slice(1);try{history.replaceState(null,'','#'+t);}catch(_){location.hash=t;}show(t);return;}
  var c=e.target.closest&&e.target.closest('.lfil .chip');if(!c)return;
  if(c.getAttribute('data-f'))F.f=c.getAttribute('data-f');else{var s=c.getAttribute('data-s');F.s=F.s===s?'':s;}
