@@ -941,7 +941,7 @@ def cmd_contract_edit(key, req):
                 full = mem.get("items_full") or []
                 if not full:
                     return out(False, "The contract has no rules or limits to remind it of yet.")
-                comps = [c for c in mem.get("comps") or [] if c.get("who") in (None, "", "main")]
+                comps = [c for c in mem.get("comps") or [] if is_main_label(c.get("who"))]
                 last, pr = (comps[-1] if comps else {}), (mem.get("probe") or {})
                 miss = (pr.get("hard_missing") if pr.get("answered") and pr.get("at", 0) > (last.get("e") or 0) else last.get("hard_missing")) or []
                 text = "[mission control] Reminder from the user: these still apply to this goal.\n" + "\n".join("- " + x for x in full)
@@ -950,7 +950,7 @@ def cmd_contract_edit(key, req):
                 return out(True, "Sent the agent its contract items%s." % ((" (%d it had left out)" % len(miss)) if miss else ""),
                            text + "\nKeep them in your working notes, and carry on.")
             if op == "pin":
-                comps = [c for c in mem.get("comps") or [] if c.get("who") in (None, "", "main")]
+                comps = [c for c in mem.get("comps") or [] if is_main_label(c.get("who"))]
                 want = (comps[-1].get("unseen") if comps else None) or [x for x in mem.get("items_full") or []]
                 if not want:
                     return out(False, "Nothing to pin: the contract has no rules or limits yet.")
@@ -1585,21 +1585,41 @@ def goal_db_multi(goals):
     return len({str(g.get("thread")) for g in goals if g.get("thread")}) > 1
 
 
+EARLIER_MAIN = "main (earlier session)"
+
+
+def is_main_label(lab):
+    """The current main agent or an earlier main session of the same goal (not a sub-agent)."""
+    lab = str(lab or "").strip().lower()
+    return lab in ("", "main", "main agent") or lab.startswith("main (")
+
+
+def top_level_session(s):
+    """A session the user started (not a sub-agent, fork or Claude side chain)."""
+    meta = s.get("meta") or {}
+    if s.get("kind") == "claude":
+        return not meta.get("sidechain")
+    src = json.dumps(meta).lower()
+    return "subagent" not in src and "parent" not in src and not meta.get("agent_role")
+
+
 def label_sessions(sessions):
     fam = [s for s in sessions if s.get("role") == "goal"]
     fam.sort(key=lambda s: (s.get("first_ts") or "9", -(s.get("calls") or 0)))
-    main = None
-    for s in fam:
-        src = json.dumps(s.get("meta", {})).lower()
-        if s.get("kind") == "codex" and "subagent" not in src and "parent" not in src and not (s.get("meta") or {}).get("agent_role"):
-            main = s
-            break
+    # A goal can be restarted in the same tmux session (a new agent while the old one is suspended or gone): both
+    # top-level sessions stay in the family. The main agent is the one that is active now; the older ones are
+    # earlier main sessions, never sub-agents.
+    tops = [s for s in fam if top_level_session(s)]
+    pool = [s for s in tops if s.get("kind") == "codex"] or tops
+    main = max(pool, key=lambda s: (iso_epoch(s.get("last_ts")) or s.get("mtime") or 0, s.get("first_ts") or "")) if pool else None
     if not main and fam:
         main = fam[0]
     n = 0
     for s in fam:
         if s is main:
             s["label"] = "main"
+        elif s in tops:
+            s["label"] = EARLIER_MAIN
         else:
             n += 1
             s["label"] = "sub-%d" % n
@@ -1959,7 +1979,7 @@ def memory_report(gkey, flags, conv, main, fam, contract, instr, goal_text, chan
                 comps.append({"e": e, "who": s.get("label") or "main", "text": "", "pre": ci.get("pre"), "win": ci.get("win"),
                               "enc": ci.get("enc"), "kept_t": [kept_texts[k] for k in ci.get("kept") or [] if k in kept_texts]})
     comps.sort(key=lambda c: c["e"])
-    mainc = [c for c in comps if c["who"] in (None, "", "main")]
+    mainc = [c for c in comps if is_main_label(c["who"])]
     ev = sorted([dict(x, e=iso_epoch(x.get("ts")) or 0) for x in (main or {}).get("notable", []) if x.get("ts")], key=lambda x: x["e"])
     work = [x for x in ev if x.get("kind") in ("edit", "submit", "plan")]
     # every command the agent ran (time, kind, hash, exit), when the digest keeps it; else the notable ones
@@ -2084,8 +2104,8 @@ def memory_report(gkey, flags, conv, main, fam, contract, instr, goal_text, chan
 
 def memory_html(s):
     mem = s.get("memory") or {}
-    comps = [c for c in mem.get("comps") or [] if c.get("who") in (None, "", "main")]
-    nsub = len([c for c in mem.get("comps") or [] if c.get("who") not in (None, "", "main")])
+    comps = [c for c in mem.get("comps") or [] if is_main_label(c.get("who"))]
+    nsub = len([c for c in mem.get("comps") or [] if not is_main_label(c.get("who"))])
     pr = mem.get("probe")
     if not comps and not pr:
         return ""
@@ -2205,8 +2225,8 @@ def term_who(lab, role="agent"):
     lab = str(lab or "").strip()
     if role == "user":
         return "you"
-    if lab.lower() in ("", "main", "main agent"):
-        return "main agent"
+    if is_main_label(lab):
+        return "main agent" + (" (earlier session)" if lab.lower().startswith("main (") else "")
     s = "sub-agent " + lab[4:] if re.match(r"(?i)^sub-\w", lab) else lab if "agent" in lab.lower() else "sub-agent " + lab
     return s + (" (its task from the main agent)" if role == "task" else "")
 
@@ -3343,7 +3363,7 @@ def analyze_goal(gdesc, shared):
                                                    for w in ("guardian", "subagent", "review"))
         if robot:   # its "user" messages come from the main agent or Codex's reviewer, not from you
             continue
-        typed = [u for u in s.get("user", []) if u.get("typed")] or (s.get("user", []) if s.get("label") in (None, "main") else [])
+        typed = [u for u in s.get("user", []) if u.get("typed")] or (s.get("user", []) if is_main_label(s.get("label")) else [])
         for u in typed:
             if u["text"].lstrip().startswith("[mission control]"):   # mission control's own messages (asks, contract notes)
                 continue
@@ -3625,7 +3645,7 @@ def load_conversation(sessions):
         # Codex's automatic approval reviewer runs as its own session: its "user" turns are prompts, not you
         reviewer = sum(1 for m in rows if is_review(m)) * 2 >= max(1, len([m for m in rows if m.get("role") in ("agent", "user")]))
         label = "approval reviewer" if reviewer else x.get("label")
-        sub = not reviewer and label not in (None, "main")
+        sub = not reviewer and not is_main_label(label)
         for m in rows:
             role = "review" if (reviewer and m.get("role") in ("agent", "user")) or is_review(m) else m.get("role")
             if sub and role == "user":
@@ -3764,7 +3784,7 @@ function md(t){var o=[],p=[],b=[],c=false,tb=[];function fp(){if(p.length){o.pus
  if(c)o.push('<pre>'+esc(b.join('\n'))+'</pre>');f();return o.join('');}
 function day(e){return new Date(e*1000).toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric',year:'numeric'});}
 function tm(e){return new Date(e*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});}
-function who(m){var n=NAME[m.r]||m.r;if(m.r==='task')return n+' '+esc(m.w||'sub-agent');if(m.r==='sub'||(m.r==='agent'&&m.w&&m.w!=='main'))n+=' · '+esc(m.w);return n;}
+function who(m){var n=NAME[m.r]||m.r;if(m.r==='task')return n+' '+esc(m.w||'sub-agent');if(m.r==='agent'&&m.w&&m.w.indexOf('main (')===0)return n+' · earlier session';if(m.r==='sub'||(m.r==='agent'&&m.w&&m.w!=='main'))n+=' · '+esc(m.w);return n;}
 function av(m){if(m.r==='sub')return 'S'+String(m.w||'').replace(/[^0-9]/g,'');return AV[m.r]||'?';}
 function on(r){var el=document.getElementById('f_'+(r==='compact'?'event':r));return !el||el.checked;}
 function idOf(m){return m.e+'|'+m.r+'|'+m.x.length+'|'+m.x.slice(0,60);}
@@ -5625,7 +5645,7 @@ def render(s):
     more = []
     subs, revs = {}, {}
     for x in s.get("sessions") or []:
-        if x.get("role") == "goal" and x.get("label") not in (None, "main") and x.get("model"):
+        if x.get("role") == "goal" and not is_main_label(x.get("label")) and x.get("model"):
             k = " \u00b7 ".join(v for v in (x["model"], x.get("effort")) if v)
             grp = revs if "review" in x["model"] else subs   # Codex's approval reviewer runs as its own session
             grp[k] = grp.get(k, 0) + 1
@@ -5678,11 +5698,13 @@ def render(s):
             if w["role"] == "user":   # long messages fold like the agent's (they used to be cut at 1,500 characters)
                 return ('<div class="row r-user"><div class="bub"><div class="mh"><span class="who">You</span><span class="tm">%s · %s</span></div>'
                         '<div class="mb%s">%s</div>%s</div></div>' % (esc(hm(ep)), esc(ago(ep)), " clip" if long else "", md(trunc(t, 20000)), more))
-            sub = w.get("who") not in (None, "main")
+            sub = not is_main_label(w.get("who"))
+            earlier = not sub and str(w.get("who") or "").lower().startswith("main (")
             mt = w.get("mdl") or ""
             return ('<div class="row r-%s"><div class="av">%s</div><div class="bub"><div class="mh"><span class="who">%s</span><span class="tm">%s%s</span>%s</div>'
                     '<div class="mb%s">%s</div>%s</div></div>' % (
-                        "sub" if sub else "agent", "S" if sub else "A", esc("Sub-agent \u00b7 " + w.get("who") if sub else "Agent"),
+                        "sub" if sub else "agent", "S" if sub else "A",
+                        esc("Sub-agent \u00b7 " + w.get("who") if sub else "Agent \u00b7 earlier session" if earlier else "Agent"),
                         esc(hm(ep)), (" \u00b7 " + esc(ago(ep))) if ep else "", ('<span class="mdl">%s</span>' % esc(mt)) if mt else "",
                         " clip" if long else "", md(t), more))
         o.append('<div class="chat">')
