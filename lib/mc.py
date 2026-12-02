@@ -828,6 +828,14 @@ def cmd_contract_edit(key, req):
     g = next((x for x in known_goals() if x["key"] == key), None)
     if not g:
         return out(False, "No session called %s." % key)
+    if str(req.get("op") or "") == "forget":   # an ended session's card; never touches the node or the contract
+        if not (g.get("ended") or g.get("unreachable")):
+            return out(False, "%s is running; only ended sessions can be removed." % g["name"])
+        fp = os.path.join(STATE, "goals_forgot.json")
+        fg = rjson(fp, {}) or {}
+        fg[key] = time.time()
+        wjson(fp, fg)
+        return out(True, "Removed %s from the dashboard. It comes back by itself if the session runs again." % g["name"])
     use_contract(key, g["name"])
     raw = rd(CONTRACT, "") or ""
     st = CT.load_state(CSTATE_DIR, key)
@@ -3199,6 +3207,7 @@ def analyze_goal(gdesc, shared):
             for v in mm.group(2).split("|"):
                 pending.add((mm.group(1).upper(), norm_pv(v), pr["id"]))
     docs_rx = re.compile(r"\.(md|markdown|txt|rst|log|tex|html?|org|ipynb|csv|out)$", re.I)
+    unit_test_rx = re.compile(r"(^|/)tests?/(.*/)?(test_[^/]*|[^/]*_test)\.py$|(^|/)conftest\.py$")   # unit tests write made-up inputs
     for s in sessions:
         for p in s.get("patches", []):
             e = iso_epoch(p.get("ts"))
@@ -3206,10 +3215,10 @@ def analyze_goal(gdesc, shared):
                 continue
             olds, news = {}, {}
             for sign, fpath, body, keep in p.get("lines", []):
-                if docs_rx.search(fpath or ""):   # notes and docs mention settings; they don't set them
+                if docs_rx.search(fpath or "") or unit_test_rx.search(fpath or ""):   # notes, docs and tests mention settings; they don't set them
                     continue
                 for k in watch:
-                    mm = re.search(r"(?<![A-Za-z0-9_])%s\s*[=:]\s*([^\s,;#!]+)" % re.escape(k), body, re.I)
+                    mm = re.search(r"(?<![A-Za-z0-9_])%s\s*[=:]\s*[\"']?([^\s,;#!\\\"'`]+)" % re.escape(k), body, re.I)
                     if mm:
                         (olds if sign == "-" else news).setdefault((k, fpath), mm.group(1))
             for (k, fpath), nv in news.items():
@@ -3998,10 +4007,24 @@ def attach_cmd(s):
     return "ssh -t %s ssh -t %s tmux attach -t %s" % (CFG["rf"], node, target)
 
 
+def forget_confirm(name, unreachable=False):
+    return ("Remove %s from the dashboard?\n\n%s It comes back by itself if the session is seen running again." % (
+        name, "Its node can't be reached right now; nothing is sent there." if unreachable else
+        "The session has already ended; nothing is sent to the node."))
+
+
 def session_actions(s, g):
     if g.get("notmux"):
         return ""
     ended = bool(s.get("ended") or s.get("unreachable"))
+    if ended:   # nothing to end: offer to take the card off the dashboard instead
+        return ('<div class="acts" id="acts" data-key="%s" data-name="%s">'
+                '<button type="button" class="btn2" data-act="copy" data-cmd="%s" title="%s">Copy terminal command</button>'
+                '<span class="cacts" data-ckey="%s" style="display:contents"><button type="button" class="btn2" data-cop="forget" data-cconfirm="%s" '
+                'title="Take this ended session off the dashboard (it comes back if it runs again)">Remove from dashboard</button></span>'
+                '<div class="actmsg" id="actmsg"></div></div>' % (
+                    esc(s["key"]), esc(s["session"]), esc(attach_cmd(s)), esc("Copies: " + attach_cmd(s)), esc(s["key"]),
+                    esc(forget_confirm(s["session"], s.get("unreachable")))))
     return ('<div class="acts" id="acts" data-key="%s" data-name="%s">'
             '<button type="button" class="btn2" data-act="esc" title="Press Esc in the agent\u2019s terminal: it stops what it is doing and waits for you"%s>Interrupt</button>'
             '<button type="button" class="btn2" data-act="copy" data-cmd="%s" title="%s">Copy terminal command</button>'
@@ -4243,6 +4266,11 @@ def discover_goals(shared):
         g["key"] = slug(g["name"]) if names.count(g["name"]) == 1 else slug(g["node"] + "-" + g["name"])
     seen_p = os.path.join(STATE, "goals_seen.json")
     seen = rjson(seen_p, {}) or {}
+    forgot_p = os.path.join(STATE, "goals_forgot.json")   # ended sessions you removed (Remove on the card)
+    forgot = rjson(forgot_p, {}) or {}
+    if any(NOW - (t or 0) > 8 * 86400 for t in forgot.values()):
+        forgot = {k: t for k, t in forgot.items() if NOW - (t or 0) <= 8 * 86400}
+        wjson(forgot_p, forgot)
     live = {g["key"] for g in goals}
     live_names = {g["name"] for g in goals}
     for g in goals:
@@ -4261,6 +4289,8 @@ def discover_goals(shared):
         age = NOW - (v.get("last_seen") or 0)
         if age >= 7 * 86400:
             del seen[k]
+        elif (forgot.get(k) or 0) >= (v.get("last_seen") or 0):
+            continue   # removed by you after it was last seen; shown again once it runs again
         elif not node_ok:
             goals.append({"name": v["name"], "node": v["node"], "key": k, "tm": {}, "doc": None, "unreachable": True, "last_seen": v.get("last_seen")})
         elif age < 86400:
@@ -4634,6 +4664,9 @@ def session_card(g):
     if g.get("model"):
         meta.append(esc(" ".join(x for x in (g["model"], g.get("effort")) if x)))
     cnt = "".join((('<span class="cnt red">%d</span>' % g["reds"]) if g["reds"] else "", ('<span class="cnt amber">%d</span>' % g["ambers"]) if g["ambers"] else ""))
+    if gray:   # ended or unreachable: Remove takes it off the dashboard until the session is seen again
+        cnt = ('<span class="cacts rmv" data-ckey="%s"><button type="button" class="lnk" data-cop="forget" data-cconfirm="%s">Remove</button></span>' % (
+            esc(g["key"]), esc(forget_confirm(g["name"], g["unreachable"])))) + cnt
     o.append('<div class="meta"><span class="facts">%s</span>%s</div>' % (" \u00b7 ".join(meta), cnt))
     if g.get("top") and not gray:
         o.append('<div class="topf %s" title="%s">%s</div>' % ("red" if g["reds"] else "amber" if g["ambers"] else "", esc(g["top"]), esc(trunc(g["top"], 140))))
@@ -4668,7 +4701,7 @@ def render_overview(ov):
         for i, f in enumerate(needs[:20]):
             if i == 4:
                 o.append("<details style='border:none;padding:0;margin:4px 0 0;box-shadow:none'><summary class='small'>%d more</summary>" % (len(needs[:20]) - 4))
-            h = flag_html(f, bar=False)
+            h = flag_html(f, bar="mini")
             if f.get("goal"):
                 h = '<a class="gc" href="goals/%s.html">%s</a>' % (esc(f["goal"]), h)
             o.append(h)
@@ -5026,6 +5059,8 @@ details.dd{display:inline;border:none;padding:0;margin:0;background:none;box-sha
 details.dd>summary::-webkit-details-marker{display:none}details.dd .full{display:none}details.dd[open] .full{display:inline}details.dd[open] .lead{display:none}
 details.dd .mtog::before{content:"more";color:var(--sky);font-weight:600;font-size:12px}details.dd[open] .mtog::before{content:"less"}.ibar .clr{color:var(--faint);font-size:11.5px;margin-top:2px}
 .ibtn{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;margin-top:3px}
+.ibar.mini{margin-top:4px}
+.scard .facts:empty{display:none}.scard .rmv{margin-right:auto}.scard .rmv .lnk{color:var(--mut);font-weight:500}.scard .rmv .lnk:hover{color:var(--rose)}
 .lnk{background:none;border:none;padding:2px 0;font:inherit;font-size:12px;font-weight:600;color:var(--sky);cursor:pointer}
 .lnk:hover{text-decoration:underline}.lnk:disabled{opacity:.5}.iid{font-family:ui-monospace,monospace;font-size:11px;color:var(--faint)}
 .ans{margin:3px 0 2px;padding:5px 8px;border-radius:8px;background:color-mix(in srgb,var(--violet) 12%,transparent);color:var(--fg)}
@@ -5121,12 +5156,22 @@ def acts_html(acts, gkey):
     return '<div class="cacts" data-ckey="%s">%s<div class="actmsg"></div></div>' % (esc(gkey), "".join(btns))
 
 
+def mini_bar(f):
+    """Under an item on the overview: Ask agent and Dismiss (its session page has the full bar)."""
+    if not f.get("gkey") or not f.get("id") or f.get("prop") or f.get("acked") or re.sub(r"^g:[^:]*:", "", f["key"]).startswith(NO_ACK):
+        return ""
+    return ('<div class="ibar mini" data-ckey="%s"><div class="ibtn"><button type="button" class="lnk" data-cop="ask" data-citems="%s">Ask agent</button>'
+            '<button type="button" class="lnk" data-cop="ack" data-citem="%s">Dismiss</button></div><div class="actmsg"></div></div>') % (
+        esc(f["gkey"]), esc(f["id"]), esc(f["id"]))
+
+
 def flag_html(f, bar=True):
     return ('<div class="flag %s"><div class="t">%s</div>%s%s%s%s%s</div>' % (
         f["sev"], esc(f["title"]), prop_html(f["prop"], f.get("gkey") or "") if f.get("prop") else
         ('<div class="d">%s</div>' % clip_html(f["detail"], 300)) if f["detail"] else "",
         ('<div class="a">%s</div>' % esc(f["action"])) if f["action"] and not f.get("acked") else "", question_html(f.get("q")),
-        acts_html(f.get("acts"), f.get("gkey") or "") if not f.get("acked") else "", item_bar(f) if bar else ""))
+        acts_html(f.get("acts"), f.get("gkey") or "") if not f.get("acked") else "",
+        item_bar(f) if bar is True else mini_bar(f) if bar == "mini" else ""))
 
 
 KIND_PILL = {"submit": ("submit", "ok"), "cancel": ("cancel", "warn"), "alloc": ("srun", "ok"), "delete": ("delete", "bad"),
@@ -5538,6 +5583,8 @@ function dismCount(sec,d){if(d){var n=d.querySelectorAll(':scope > .flag').lengt
  var live=[].filter.call(sec.children,function(c){return c.classList&&c.classList.contains('flag');}).length,em=sec.querySelector(':scope > .empty.nothing');
  if(!live&&d&&d.parentNode&&!em){em=document.createElement('div');em.className='empty nothing';em.textContent='Nothing open.';sec.insertBefore(em,d);}
  else if(live&&em)em.remove();}
+function dropEl(el,msg){var n=document.createElement('div');n.className='small mut mvnote';n.textContent=msg;
+ el.parentNode.insertBefore(n,el);el.remove();setTimeout(function(){n.remove();},6000);}
 function moveItem(fl,dismiss,b){var sec=fl.closest('section');if(!sec)return;var bar=fl.querySelector('.ibar');
  if(dismiss){fl.classList.add('ok');b.textContent='Bring back';b.setAttribute('data-cop','unack');
   if(bar&&!bar.querySelector('.ackline')){var l=document.createElement('div');l.className='ans mut ackline';l.textContent='Dismissed by you just now';
@@ -5548,7 +5595,7 @@ function moveItem(fl,dismiss,b){var sec=fl.closest('section');if(!sec)return;var
  else{fl.classList.remove('ok');b.textContent='Dismiss';b.setAttribute('data-cop','ack');var al=bar&&bar.querySelector('.ackline');if(al)al.remove();
   var d2=dismFold(sec,false);sec.insertBefore(fl,d2||null);dismCount(sec,d2);fl.scrollIntoView({block:'nearest'});}}
 // change the contract: buttons and small forms carry the change in data-c* attributes (lib/contract.py does the work)
-document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button[data-cop]');if(!b)return;
+document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button[data-cop]');if(!b)return;if(b.closest('a'))e.preventDefault();
  var box=b.closest('[data-ckey]');if(!box)return;var o=box.querySelector('.actmsg')||(box.parentNode&&box.parentNode.querySelector('.actmsg'));
  var say=function(t,c){if(o){o.className='actmsg '+(c||'');o.textContent=t;}else if(c==='bad')alert(t);};
  if(!served){say('Open the dashboard with mctl (http://localhost:8765) to change the contract from here.','bad');return;}
@@ -5563,7 +5610,9 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
  else if(body.op==='ack'){var t2=prompt('Dismiss this item? It stays hidden until it changes (7 days at most).\nWhy is it a non-issue? (optional, kept with it)','');if(t2===null)return;body.text=t2;q='';}
  if(q&&!confirm(q))return;b.disabled=true;window.MC_BUSY=true;say(['ask','probe','remind','pin','term_ask','term_question','term_setup','term_keep'].indexOf(body.op)>=0?'Sending\u2026':'Saving\u2026','');
  post('/api/contract',body).then(function(j){window.MC_BUSY=false;b.disabled=false;say(j.message||'',j.ok?'ok':'bad');
-  if(j.ok&&(body.op==='ack'||body.op==='unack')){var fl=b.closest('.flag');if(fl)moveItem(fl,body.op==='ack',b);}
+  var gc=j.ok&&b.closest('a.gc,a.scard');if(gc&&(body.op==='ack'||body.op==='forget')){dropEl(gc,body.op==='ack'?'Dismissed. Bring it back from its session page, under Dismissed.':j.message);}
+  else if(j.ok&&body.op==='forget'){setTimeout(function(){location.href='../dashboard.html';},1500);}
+  else if(j.ok&&(body.op==='ack'||body.op==='unack')){var fl=b.closest('.flag');if(fl)moveItem(fl,body.op==='ack',b);}
   if(j.ok&&form){var ins2=form.querySelectorAll('input');for(var i=0;i<ins2.length;i++)if(ins2[i].type!=='hidden')ins2[i].value='';}})
  .catch(function(){window.MC_BUSY=false;b.disabled=false;say('Couldn\u2019t reach the mission control server.','bad');});});
 // answer a question on the agent's screen: the button types that answer into the session (after you confirm)

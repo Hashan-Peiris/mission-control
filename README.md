@@ -150,6 +150,8 @@ a line saying what makes it go away by itself, and two buttons:
 - **Dismiss** (or **Accept the answer**, once the agent has explained) hides an item you judge a non-issue:
   it stops counting and folds into "Dismissed (N)" at the end of its section until it changes, for 7 days
   at most. **Bring back** undoes it. Only the agent's requests can't be dismissed: approve or reject them.
+  The overview's Needs you list has **Ask agent** and **Dismiss** under each item too; a dismissed one is
+  brought back from its session page.
 
 Decisions on the contract go both ways too: the agent asks for a change in `.mc/requests.jsonl`
 (setting, value, why, scope) and you choose **Allow for this request** (recorded as an amendment, the rule
@@ -157,8 +159,9 @@ stays), **Change the rule** (the rule itself is widened), or **Reject**; the age
 every change you make yourself (lock, unlock, allow, criteria, Make binding) is sent to it as well. The agent
 can also propose acceptance criteria there (`"criterion": "..."`), which you add one by one or with
 **Add all**.
-Edits that only mention a setting in notes or docs (`.md`, `.txt`, ...) are not counted as changes, values
-are compared the way VASP reads them (`0.10` = `0.1`, `T` = `.TRUE.`, `Acc` = `Accurate`), and an edit the
+Edits that only mention a setting in notes or docs (`.md`, `.txt`, ...) or in unit tests (`tests/test_*.py`)
+are not counted as changes, a value ends at a backslash or a quote (so `"ALGO = All\nISEARCH"` reads as
+`All`), values are compared the way VASP reads them (`0.10` = `0.1`, `T` = `.TRUE.`, `Acc` = `Accurate`), and an edit the
 agent already asked you about shows as "waiting for your decision" instead of a second alarm.
 
 ## Memory across compactions and long runs
@@ -371,6 +374,9 @@ when you start a new tmux session.
   "Hidden here" bar at the top brings it back). `mctl hide` lists the block names, and
   `mctl hide screen watchdog` or `mctl hide "codex in my-folder"` hides them on every machine;
   `mctl unhide NAME` undoes it.
+- An ended session's card stays for a day. **Remove** on the card (or **Remove from dashboard** on its
+  page) takes it off on every machine; nothing is sent to the node, and it comes back by itself if a
+  session of that name runs again (`state/goals_forgot.json` holds the removals for 8 days).
 
 ## The contract keeps itself current
 
