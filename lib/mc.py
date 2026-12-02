@@ -647,7 +647,9 @@ def cmd_digest_config(local=False, login=None, probe=False):
     if local:
         cfg["cache"] = "~/.cache/mission-control/digest_cache_local.json"
         cfg["probe"] = probe   # which agents, accounts and models this PC has (New session): only when publishing to other PCs
-    sys.stdout.write(base64.b64encode(json.dumps(cfg).encode()).decode())
+    # Compressed: the config travels as one command-line argument, and the nested ssh through Rockfish carries it twice in
+    # a single string, which Linux caps at 128 kB. msg_since grows with every conversation log (300 logs = 65 kB plain).
+    sys.stdout.write("z:" + base64.b64encode(zlib.compress(json.dumps(cfg).encode(), 9)).decode())
 
 
 # ---------------------------------------------------------------- contract upkeep (see lib/contract.py)

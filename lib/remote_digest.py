@@ -13,12 +13,14 @@ import sqlite3
 import subprocess
 import sys
 import time
+import zlib
 
 T0 = time.time()
 CFG = {}
 if len(sys.argv) > 1 and sys.argv[1]:
     try:
-        CFG = json.loads(base64.b64decode(sys.argv[1]).decode("utf-8"))
+        _a = sys.argv[1]   # "z:" + base64 of zlib-compressed JSON (since 2026-12-02), or plain base64 JSON
+        CFG = json.loads((zlib.decompress(base64.b64decode(_a[2:])) if _a.startswith("z:") else base64.b64decode(_a)).decode("utf-8"))
     except Exception as e:  # noqa
         CFG = {"_cfg_error": str(e)}
 
