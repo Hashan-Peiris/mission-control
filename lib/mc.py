@@ -3801,74 +3801,88 @@ function who(m){var n=NAME[m.r]||m.r;if(m.r==='task')return n+' '+esc(m.w||'sub-
 function av(m){if(m.r==='sub')return 'S'+String(m.w||'').replace(/[^0-9]/g,'');return AV[m.r]||'?';}
 function on(r){var el=document.getElementById('f_'+(r==='compact'?'event':r));return !el||el.checked;}
 function idOf(m){return m.e+'|'+m.r+'|'+m.x.length+'|'+m.x.slice(0,60);}
-// Keep raw history searchable, but format and mount only the current page.
-var PAGE_SIZE=60,items=[],first=0,end=0,visible=null;
+// Long chats: only a stretch of the conversation is in the page (at most MAX messages). Scrolling near either end
+// loads the next messages by themselves, and the far end is dropped again, so the page stays light however long the
+// chat is. Search and the role filters still cover the whole history.
+var START=80,CHUNK=30,MAX=360,AHEAD=1500,items=[],first=0,end=0;
 var above=document.getElementById('chat-above'),below=document.getElementById('chat-below');
 function newestFirst(){return O.value==='new';}
 function scrollEdge(top){window.scrollTo(0,top?0:document.documentElement.scrollHeight);}
+function keyOf(m){return m.pend?'p|'+m.pend.id+'|'+m.pend.st:idOf(m);}
 function atLatest(){
  return end===items.length&&(newestFirst()?window.scrollY<160:
   window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-160);
 }
 window.mcConvAtLatest=atLatest;
-function showPage(start,stop){
- first=start;end=stop;
- var older=newestFirst()?below:above,newer=newestFirst()?above:below;
- older.textContent='Older messages';older.hidden=first===0;
- newer.textContent='Newer messages';newer.hidden=end===items.length;
- var count=D.length.toLocaleString()+' messages';
- if(items.length&&(first>0||end<items.length||Q.value)){
-  count+=' · showing '+(first+1).toLocaleString()+'–'+end.toLocaleString()+' of '+items.length.toLocaleString();
- }
- document.getElementById('n').textContent=count;
- var page=items.slice(first,end);
- if(newestFirst())page.reverse();
- // A poll while reading history should keep expanded messages and selected text in place.
- if(visible&&page.length===visible.length&&page.every(function(m,i){return m===visible[i];}))return;
- visible=page;
- var h=[],lastDay='',pk=null,pe=0;
- page.forEach(function(m){var d=day(m.e);if(d!==lastDay){h.push('<div class="day"><span>'+d+'</span></div>');lastDay=d;pk=null;}
-  if(m.r==='event'){h.push('<div class="evt"><span>'+inl(m.x)+' · '+tm(m.e)+'</span></div>');pk=null;return;}
-  if(m.pend){h.push(P.row(m.pend));pk=null;return;}
-  if(m.r==='compact'){h.push('<details class="cmp"><summary>Context compacted · '+tm(m.e)+' · the agent carries on from this summary</summary><div class="mb">'+md(m.x)+'</div></details>');pk=null;return;}
-  var k=m.r+'|'+(m.w||''),cont=k===pk&&Math.abs(m.e-pe)<600;pk=k;pe=m.e;
-  var long=m.x.length>2200||m.x.split('\n').length>26;
-  h.push('<div class="row r-'+m.r+(cont?' cont':'')+'">'+(m.r==='user'?'':'<div class="av">'+av(m)+'</div>')+
-   '<div class="bub">'+(cont?'':'<div class="mh"><span class="who">'+who(m)+'</span><span class="tm">'+tm(m.e)+'</span>'+(m.md?'<span class="mdl">'+esc(m.md)+'</span>':'')+'</div>')+
-   '<div class="mb'+(long?' clip':'')+'" title="'+tm(m.e)+'">'+md(m.x)+'</div>'+(long?'<button class="more">Show all</button>':'')+'</div></div>');});
- L.innerHTML=h.join('')||'<div class="empty">No messages match.</div>';
- if(window.mcTermMark)window.mcTermMark(L);
-}
-function latestPage(){showPage(Math.max(0,items.length-PAGE_SIZE),items.length);}
+function prevOf(i){return items[newestFirst()?i+1:i-1];}   // the message shown just above message i
+function one(i){var m=items[i],p=prevOf(i),d=day(m.e),a=' data-i="'+i+'"',h='';
+ if(!p||day(p.e)!==d){h='<div class="day"'+a+'><span>'+d+'</span></div>';p=null;}
+ if(m.r==='event')return h+'<div class="evt"'+a+'><span>'+inl(m.x)+' · '+tm(m.e)+'</span></div>';
+ if(m.pend)return h+P.row(m.pend).replace('<div class="row','<div'+a+' class="row');
+ if(m.r==='compact')return h+'<details class="cmp"'+a+'><summary>Context compacted · '+tm(m.e)+' · the agent carries on from this summary</summary><div class="mb">'+md(m.x)+'</div></details>';
+ var cont=!!p&&!p.pend&&p.r!=='event'&&p.r!=='compact'&&p.r+'|'+(p.w||'')===m.r+'|'+(m.w||'')&&Math.abs(m.e-p.e)<600;
+ var long=m.x.length>2200||m.x.split('\n').length>26;
+ return h+'<div'+a+' class="row r-'+m.r+(cont?' cont':'')+'">'+(m.r==='user'?'':'<div class="av">'+av(m)+'</div>')+
+  '<div class="bub">'+(cont?'':'<div class="mh"><span class="who">'+who(m)+'</span><span class="tm">'+tm(m.e)+'</span>'+(m.md?'<span class="mdl">'+esc(m.md)+'</span>':'')+'</div>')+
+  '<div class="mb'+(long?' clip':'')+'" title="'+tm(m.e)+'">'+md(m.x)+'</div>'+(long?'<button class="more">Show all</button>':'')+'</div></div>';}
+function html(a,b){var o=[],i;if(newestFirst())for(i=b-1;i>=a;i--)o.push(one(i));else for(i=a;i<b;i++)o.push(one(i));return o.join('');}
+function frag(h){var t=document.createElement('template');t.innerHTML=h;if(window.mcTermMark)window.mcTermMark(t.content);return t.content;}
+// Keep the line you are reading where it is on screen while messages are added or dropped around it.
+function place(){var c=L.children;for(var n=0;n<c.length;n++){var el=c[n],r;if(!el.hasAttribute('data-i'))continue;r=el.getBoundingClientRect();
+  if(r.bottom>0){var m=items[+el.getAttribute('data-i')];return {el:el,t:r.top,k:m?keyOf(m):null,day:el.classList.contains('day')};}}return null;}
+function restore(p){if(!p)return;var el=p.el;
+ if(!el.isConnected){var i=p.k?items.map(keyOf).indexOf(p.k):-1;el=null;
+  if(i>=0)el=L.querySelector('[data-i="'+i+'"]'+(p.day?'.day':':not(.day)'))||L.querySelector('[data-i="'+i+'"]');}
+ if(el){var d=el.getBoundingClientRect().top-p.t;if(d)window.scrollBy(0,d);}}
+function far(el){if(!el)return false;var r=el.getBoundingClientRect();return r.top>window.innerHeight*4+AHEAD||r.bottom<-(window.innerHeight*3+AHEAD);}
+function count(){var s=D.length.toLocaleString()+' messages';if(items.length!==D.length||Q.value)s+=' · '+items.length.toLocaleString()+' match';document.getElementById('n').textContent=s;}
+function sentinels(){var olderUp=!newestFirst(),moreOld=first>0,moreNew=end<items.length;
+ function set(el,more,isOld,edge){el.hidden=!items.length||(!more&&!edge);el.disabled=!more;
+  el.textContent=more?(isOld?'Loading earlier messages…':'Loading later messages…'):'Start of the conversation';}
+ set(above,olderUp?moreOld:moreNew,olderUp,olderUp);set(below,olderUp?moreNew:moreOld,!olderUp,!olderUp);count();}
+function render(a,b){first=a;end=b;L.textContent='';
+ if(items.length)L.appendChild(frag(html(a,b)));else L.innerHTML='<div class="empty">No messages match.</div>';sentinels();}
+function latest(){render(Math.max(0,items.length-START),items.length);scrollEdge(newestFirst());}
+function drop(a,b){[].slice.call(L.querySelectorAll('[data-i]')).forEach(function(el){var i=+el.getAttribute('data-i');if(i>=a&&i<b)el.remove();});}
+function older(){if(first<=0)return false;var a=Math.max(0,first-CHUNK),f=frag(html(a,first)),p=place();
+ if(newestFirst())L.appendChild(f);else L.insertBefore(f,L.firstChild);first=a;
+ if(end-first>MAX&&far(newestFirst()?L.firstElementChild:L.lastElementChild)){var c=Math.min(CHUNK,end-first-MAX+CHUNK);drop(end-c,end);end-=c;}
+ restore(p);sentinels();return true;}
+function newer(){if(end>=items.length)return false;var b=Math.min(items.length,end+CHUNK),f=frag(html(end,b)),p=place();
+ if(newestFirst())L.insertBefore(f,L.firstChild);else L.appendChild(f);end=b;
+ if(end-first>MAX&&far(newestFirst()?L.lastElementChild:L.firstElementChild)){var c=Math.min(CHUNK,end-first-MAX+CHUNK);drop(first,first+c);first+=c;}
+ restore(p);sentinels();return true;}
+function near(el){if(el.hidden||el.disabled)return false;var r=el.getBoundingClientRect();return r.bottom>-AHEAD&&r.top<window.innerHeight+AHEAD;}
+var pumping=false;
+function pump(){if(pumping)return;pumping=true;requestAnimationFrame(function(){pumping=false;var did=false;
+ if(near(above))did=(newestFirst()?newer():older())||did;
+ if(near(below))did=(newestFirst()?older():newer())||did;
+ if(did)pump();});}
+if(window.IntersectionObserver){var io=new IntersectionObserver(pump,{rootMargin:AHEAD+'px 0px'});io.observe(above);io.observe(below);}
+else window.addEventListener('scroll',pump,{passive:true});
+above.addEventListener('click',function(){if(newestFirst())newer();else older();});
+below.addEventListener('click',function(){if(newestFirst())older();else newer();});
 function refreshItems(follow){
- var anchor=items[first],size=end-first,q=Q.value.toLowerCase(),enabled={};
+ var q=Q.value.toLowerCase(),enabled={},old=items.slice(first,end).map(keyOf),p=follow?null:place();
  ROLES.forEach(function(r){enabled[r]=on(r);});
  enabled.compact=enabled.event;
  items=D.filter(function(m){return enabled[m.r]!==false&&(!q||m.x.toLowerCase().indexOf(q)>=0);});
  if(!q&&P&&enabled.user){
-  items=items.concat(P.list().map(function(p){return {e:p.e,r:'user',x:p.x,pend:p};}));
+  items=items.concat(P.list().map(function(x){return {e:x.e,r:'user',x:x.x,pend:x};}));
  }
- var pos=follow?-1:items.indexOf(anchor);
- if(pos<0)latestPage();
- else showPage(pos,Math.min(pos+size,items.length));
+ var ks=items.map(keyOf),a=old.length?ks.indexOf(old[0]):-1,b=a<0?-1:Math.min(items.length,a+old.length);
+ if(a>=0&&a===first&&ks.slice(a,b).join('\n')===old.join('\n')){   // the same messages are on screen: add, don't redraw
+  end=b;if(follow){while(newer()){}scrollEdge(newestFirst());}else{sentinels();pump();}return;}
+ if(follow||a<0){latest();return;}
+ render(a,b);restore(p);pump();
 }
-function turnPage(button,opposite){
- var older=(button===above)!==newestFirst();
- if(older)showPage(Math.max(0,first-PAGE_SIZE),first);
- else showPage(end,Math.min(items.length,end+PAGE_SIZE));
- // Land next to the messages the reader just left, in either sort order.
- opposite.focus({preventScroll:true});
- scrollEdge(opposite===above);
-}
-above.addEventListener('click',function(){turnPage(above,below);});
-below.addEventListener('click',function(){turnPage(below,above);});
 L.addEventListener('click',function(ev){var b=ev.target.closest('.more');if(!b)return;var mb=b.previousElementSibling;var c=mb.classList.toggle('clip');b.textContent=c?'Show all':'Show less';});
 function resetView(){refreshItems(true);scrollEdge(newestFirst());}
 var tmr;Q.addEventListener('input',function(){clearTimeout(tmr);tmr=setTimeout(resetView,200);});
 try{var so=localStorage.getItem('mc.order');if(so)O.value=so;}catch(e){}
 O.addEventListener('change',function(){try{localStorage.setItem('mc.order',O.value);}catch(e){}resetView();});
 ROLES.forEach(function(r){var el=document.getElementById('f_'+r);if(el)el.addEventListener('change',function(){el.parentNode.classList.toggle('off',!el.checked);resetView();});});
-document.getElementById('jump').addEventListener('click',function(){latestPage();scrollEdge(newestFirst());});
+document.getElementById('jump').addEventListener('click',latest);
 function mine(){return D.filter(function(m){return m.r==='user';});}
 D.sort(function(a,b){return a.e-b.e;});
 if(P)P.seen(mine());
@@ -3892,7 +3906,7 @@ if(/^https?:/.test(location.protocol)){var pad=function(n){return (n<10?'0':'')+
 CONV_CSS = """
 .hback{color:inherit;text-decoration:none}.hback:hover{text-decoration:underline;text-underline-offset:4px}
 .convpage .appbar{background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none}
-.chat-turn:not([hidden]){display:block;margin:12px auto;padding:8px 16px}
+.chatpage{overflow-anchor:none}.chat-turn:not([hidden]){display:block;margin:10px auto;padding:4px 12px;border:none;background:none;color:var(--mut);font:inherit;font-size:12px;cursor:pointer}.chat-turn:disabled{cursor:default}
 .ctl{position:sticky;top:var(--abh,48px);z-index:10;background:var(--bg);
 padding:10px 0;display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-bottom:1px solid var(--line);margin-bottom:4px}
 .ctl input[type=search]{flex:1;min-width:200px;padding:8px 14px;border-radius:99px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:14px}
@@ -4310,8 +4324,8 @@ def write_conv_page(snap, nav):
             '<a class="np" href="%s.html">\u2190 Session page</a></header>'
             '<div class="ctl"><input id="q" type="search" placeholder="Search the conversation">%s'
             '<select id="order"><option value="chat">Chat order</option><option value="new">Newest first</option></select><button id="jump">Latest</button></div>'
-            '<button type="button" class="chat-turn btn2" id="chat-above" hidden></button><div id="list" class="chat"></div>'
-            '<button type="button" class="chat-turn btn2" id="chat-below" hidden></button><div class="composer">%s</div></main>%s<script>%s</script>%s</body></html>') % (
+            '<button type="button" class="chat-turn" id="chat-above" hidden></button><div id="list" class="chat"></div>'
+            '<button type="button" class="chat-turn" id="chat-below" hidden></button><div class="composer">%s</div></main>%s<script>%s</script>%s</body></html>') % (
         HEAD_META, esc(gname), CSS, CONV_CSS, esc(gkey), hue(gkey), appbar(nav, gkey, "goals", True, snap.get("collected")), esc(gkey), esc(gname),
         esc((snap["goal"].get("agent_kind") or "agent").capitalize()), esc(LOGIN_HOSTS.get(snap.get("node_name"), snap.get("node_name") or "?")),
         esc(gkey), chips, send_box(snap, compact=True), scripts + PEND_JS + terms_json(dict(snap, key=gkey)), CONV_JS, SEND_JS + REFRESH_JS + TOOLS_JS + TERMS_JS)

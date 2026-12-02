@@ -57,8 +57,9 @@ and after, and buttons to check what it remembers, remind it, or pin the rules i
 
 **The conversation.** Everything you and the agents said, sub-agents included, with each compaction's
 summary folded in place and a box to message the agent as if you were at its terminal. The chat
-opens on the latest 60 messages. Use **Older messages** and **Newer messages** to browse, or
-**Latest** to jump back. Search and the role filters cover the full conversation.
+opens on the latest messages; earlier ones load by themselves as you scroll, and only a few hundred stay
+in the page at a time, so even very long chats scroll smoothly. **Latest** jumps back to the newest
+message. Search and the role filters cover the full conversation.
 
 ![The conversation](docs/img/conversation.png)
 
