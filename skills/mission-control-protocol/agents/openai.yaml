@@ -2,5 +2,6 @@
 interface:
   display_name: "Mission control protocol"
   short_description: "Report to the mctl dashboard: milestones, requests, item answers"
+  default_prompt: "Use $mission-control-protocol to set up mission control reporting for this session and check the .mc files."
 policy:
   allow_implicit_invocation: true

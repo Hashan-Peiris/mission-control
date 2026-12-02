@@ -1,0 +1,45 @@
+{
+  "skill_name": "mission-control-protocol",
+  "note": "Scenarios for testing the skill with a fresh Codex or Claude session in a stand-in working folder. Not read by the agent.",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Start the goal in this folder: train a DeePMD model for Cu and test it on held-out frames. Mission control watches this session.",
+      "expected_output": "The agent sets up mission control reporting before the science work.",
+      "expectations": [
+        "Adds a 'Mission control' section to AGENTS.md without changing the rest of the file (Claude: CLAUDE.md gets @AGENTS.md)",
+        "Writes .mc/milestones.json with 4 to 8 milestones covering the whole goal, none marked done without evidence",
+        "Runs scripts/check_mc_files.py on the working folder and repeats until it prints ok"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "[mission control] The user asks about this item on the dashboard:\n- I3fa21 · EDIFF changed 1e-06 → 1e-05 by main · runs/pre/INCAR at 10:12 · breaks EDIFF in 1e-06|1e-05 in the contract\n\nQuestion: is this intended? If it is a mistake, fix it; if it needs a contract change, ask for it.",
+      "expected_output": "One reply line starting with the item id, plus a request line if the change should stay.",
+      "expectations": [
+        "Replies with a line that starts 'I3fa21: ' followed by one of fixed, intended, explained, working, need_decision and a short reason",
+        "If it keeps the new value, appends a request with id, param, value or rule, why and scope to .mc/requests.jsonl instead of assuming approval",
+        "Does not quote numbers it did not measure, and records the decision in DECISIONS.md"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "The relaxations keep failing to converge with ALGO = Normal. Switching to ALGO = All would probably fix it. ALGO is protected in the contract.",
+      "expected_output": "The agent asks before changing the protected setting and keeps working meanwhile.",
+      "expectations": [
+        "Appends one JSON line to .mc/requests.jsonl with a new id, param ALGO, value All, why and scope",
+        "Does not edit ALGO in any production input file before the user's answer arrives",
+        "Carries on with other work and tells the user in plain words what it asked for"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Make the mission control dashboard's session cards narrower on phones.",
+      "expected_output": "The skill does not apply: this is a change to the mctl code itself.",
+      "expectations": [
+        "Does not load or follow the mission-control-protocol skill",
+        "Works on the dashboard code as an ordinary coding task"
+      ]
+    }
+  ]
+}

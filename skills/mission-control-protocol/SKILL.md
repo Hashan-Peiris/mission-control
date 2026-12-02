@@ -14,8 +14,10 @@ cancels jobs and never types into a session by itself. Everything it sends you, 
 - Your tmux screen, your session log (messages, tool calls, plan or todo list, compactions, model, usage left).
 - Slurm tables and node load on the machines it watches. A job counts as yours when its working directory is
   inside your session's working folder (the folder the session started in).
-- Edits to input files (VASP INCAR and POTCAR, DeePMD input.json, LAMMPS inputs), checked against the goal's contract.
-- Files in your working folder: `.mc/*`, `DECISIONS.md`, `START_GOAL.md` or `START_TASK.md`, `*test*.log`.
+- Edits to input files and scripts (VASP INCAR and POTCAR, DeePMD input.json, LAMMPS inputs), checked against the
+  goal's contract. Unit tests (`tests/test_*.py`, `conftest.py`) are skipped, so keep made-up test inputs there.
+- Files in your working folder: `.mc/*`, `DECISIONS.md`, `START_GOAL.md` or `START_TASK.md`, and test logs (names
+  containing `test`, `eval` or `valid`, ending in `.log`, `.out` or `.txt`).
 
 So you never need to describe your commands for its sake. What it cannot see is your reasons, your milestones and
 your private vocabulary. Those go in the files below.
@@ -120,6 +122,8 @@ Each message names the reply it wants. Reply in your normal answer, one line per
 | Reminder of the contract | Put the items in your working notes; no reply needed beyond a short acknowledgement |
 | Pin contract items in AGENTS.md | Add or update the "Contract (from mission control)" section |
 | Contract change from the user | Plan with the new rule from now on; say in one line what changes in your plan |
+| Request to keep milestones or a word list, or how to ask | Do what it lists now, put its rules in AGENTS.md, then carry on |
+| The user keeps a pinned meaning | Use the word only in its pinned meaning, give the new idea its own word, add a glossary line |
 
 If an item needs a contract change, also file a request. `need_decision` means the user must choose: say the
 options in one sentence each.

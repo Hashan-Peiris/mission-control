@@ -215,7 +215,8 @@ def check_agents_md(folder):
     if "mission control" not in txt.lower():
         report("WARN", "AGENTS.md", 'no "Mission control" section; rules there survive compactions')
     c = os.path.join(folder, "CLAUDE.md")
-    if os.path.exists(c) and "@AGENTS.md" not in open(c, "r", errors="replace").read() and "mission control" not in txt.lower():
+    ctxt = open(c, "r", errors="replace").read() if os.path.exists(c) else ""
+    if ctxt and "@AGENTS.md" not in ctxt and "mission control" not in ctxt.lower():   # Claude Code reads CLAUDE.md, not AGENTS.md
         report("WARN", "CLAUDE.md", "add a line @AGENTS.md so Claude Code reads the same rules")
 
 
