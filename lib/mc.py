@@ -10,6 +10,7 @@ import hashlib
 import html
 import json
 import os
+import posixpath
 import re
 import socket
 import sys
@@ -2671,16 +2672,71 @@ def progress_save(gkey, st):
     wjson(os.path.join(STATE, "progress", gkey + ".json"), st)
 
 
-def own_jobs(clusters, my_dirs):
-    """This session's Slurm jobs, told apart by the folder they were started from: (queued or running now, from accounting)."""
-    def inside(wd):
-        wd = str(wd or "").rstrip("/")
-        return bool(wd) and any(wd == c or wd.startswith(c + "/") for c in my_dirs)
-    now, acct = [], []
+def session_slurm_evidence(goal):
+    """Keep the last observed submission receipts and working folders while a session is unavailable."""
+    if goal.get("ended") or goal.get("unreachable"):
+        prev = rjson(os.path.join(STATE, "goals", goal["key"] + ".json"), {}) or {}
+        if prev.get("session") == goal["name"] and prev.get("node_name") == goal["node"]:
+            if "slurm_evidence" in prev:
+                return prev["slurm_evidence"]
+            # Snapshots from before attribution stored the observed working folder on the goal.
+            cwd = (prev.get("goal") or {}).get("cwd")
+            return {"roots": [cwd] if cwd else [], "submitted": {}}
+    doc = goal_doc(goal)
+    _, family = label_sessions(doc.get("sessions") or [])
+    submitted = {str(ev["jobid"]): agent["label"] for agent in family for ev in agent.get("notable") or []
+                 if ev.get("kind") == "submit" and ev.get("jobid")}
+    return {"roots": doc.get("goal_cwds") or [], "submitted": submitted}
+
+
+def attribute_slurm_jobs(goals, clusters):
+    """Attach a session to a scheduler row only when a submission or its working folder identifies one."""
+    cluster_roots = {c["name"]: {} for c in clusters}
+    receipts = {}
+    for goal in goals:
+        evidence = session_slurm_evidence(goal)
+        goal["slurm_evidence"] = evidence
+        node = goal.get("node")
+        for cluster, roots in cluster_roots.items():
+            if node in LOGIN_HOSTS and node != cluster.lower() + "-login":
+                continue
+            for path in evidence["roots"]:
+                if path and posixpath.isabs(path):
+                    root = posixpath.normpath(path).rstrip("/")
+                    if root:
+                        roots.setdefault(root, set()).add(goal["key"])
+        for job, label in evidence["submitted"].items():
+            receipts.setdefault(job, {})[goal["key"]] = label
+
+    def parent_id(row):
+        return re.split(r"[_+]", str(row.get("JobID") or ""), maxsplit=1)[0]
+
+    # A batch receipt contains no cluster name. The same numeric ID may exist on two clusters.
+    clusters_by_id = {}
     for c in clusters:
-        now += [dict(j, _cl=c["name"]) for j in c.get("jobs") or [] if inside(j.get("WorkDir"))]
-        acct += [dict(a, _cl=c["name"]) for a in c.get("acct") or [] if "." not in str(a.get("JobID") or "") and inside(a.get("WorkDir"))]
-    return now, acct
+        for row in c["jobs"] + c["acct"]:
+            job = parent_id(row)
+            if job in receipts:
+                clusters_by_id.setdefault(job, set()).add(c["name"])
+
+    all_visible = all(c["ok"] for c in clusters)
+    for c in clusters:
+        roots = cluster_roots[c["name"]]
+        by_depth = sorted(roots, key=len, reverse=True)
+        rows = c["acct"] + c["jobs"]
+        # Older accounting records can lack WorkDir. Join only the very same allocation on this cluster.
+        workdirs = {j["JobID"]: posixpath.normpath(j["WorkDir"]) for j in rows
+                    if j.get("JobID") and posixpath.isabs(j.get("WorkDir") or "")}
+        for row in rows:
+            job = parent_id(row)
+            wd = workdirs.get(row.get("JobID"), "")
+            owners = next((roots[r] for r in by_depth if wd == r or wd.startswith(r + "/")), set())
+            submitters = receipts.get(job, {}) if all_visible and len(clusters_by_id.get(job, ())) == 1 else {}
+            if submitters:
+                # A receipt can resolve a shared folder. Contradictory evidence stays unassigned.
+                owners = owners.intersection(submitters) if owners else submitters.keys()
+            owner = next(iter(owners)) if len(owners) == 1 else ""
+            row["_session"], row["_submitter"] = owner, submitters.get(owner, "")
 
 
 def keep_full_flags(shared):
@@ -2703,11 +2759,10 @@ def keep_full_flags(shared):
     return fl.items
 
 
-def progress_report(gkey, flags, my_dirs, clusters, agent_msgs, crit_rows, ndoc, paused, agent_up, shared, gnode):
+def progress_report(gkey, flags, now_jobs, acct, agent_msgs, crit_rows, ndoc, paused, agent_up, shared, gnode):
     st = progress_state(gkey)
     first = st.setdefault("first", NOW)
     ev = {e["k"]: e for e in st.get("events") or [] if e.get("k")}
-    now_jobs, acct = own_jobs(clusters, my_dirs)
     for a in acct:   # finished cleanly: COMPLETED with exit 0 after at least 10 minutes (quick probes and tests don't count)
         end, el = iso_epoch(a.get("End")), float(a.get("ElapsedRaw") or 0)
         if (a.get("State") or "").split()[:1] != ["COMPLETED"] or (a.get("ExitCode") or "0:0") != "0:0" or el < 600 or not end:
@@ -2788,13 +2843,161 @@ def progress_report(gkey, flags, my_dirs, clusters, agent_msgs, crit_rows, ndoc,
                            "error": msd.get("error"), "cwd": msd.get("cwd")} if msd else None}
 
 
+def slurm_resources(clusters):
+    """Summarize the queue and accounting rows supplied for this session or the whole account."""
+    flags = Flags()
+    res = []
+    tot_alloc = tot_idle = tot_failed = tot_lost = gpu_h = 0.0
+    low_eff_jobs, quick_fails = [], {}
+    running_cores = 0
+    for c in clusters:
+        r = sum(1 for j in c["jobs"] if j.get("State") == "RUNNING")
+        pd = sum(1 for j in c["jobs"] if j.get("State") == "PENDING")
+        cores = sum(int(j.get("CPUs") or 0) for j in c["jobs"] if j.get("State") == "RUNNING")
+        running_cores += cores
+        alloc = idle = failed = lost = 0.0
+        nfail = 0
+        for a in c["acct"]:
+            el = float(a.get("ElapsedRaw") or 0)
+            ncpu = float(a.get("AllocCPUS") or 0)
+            ch = el * ncpu / 3600.0
+            stt = (a.get("State") or "").split()[0]
+            tres = a.get("ReqTRES") or ""
+            mg = re.search(r"gres/gpu(?::[^=,]+)?=(\d+)", tres)
+            if mg:
+                gpu_h += el * int(mg.group(1)) / 3600.0
+            if stt in ("RUNNING", "PENDING", "REQUEUED", "RESIZING", "SUSPENDED") or ch <= 0:
+                continue
+            if stt in ("NODE_FAIL", "BOOT_FAIL", "PREEMPTED"):
+                lost += ch  # the cluster killed it (outage, hardware, preemption): not the agent's waste
+                continue
+            alloc += ch
+            used = max(slurm_secs(a.get("TotalCPU")), a.get("_steps_cpu", 0.0)) / 3600.0
+            if stt in ("FAILED", "OUT_OF_MEMORY", "DEADLINE"):
+                failed += ch
+                nfail += 1
+                if el < 300:
+                    stem = re.sub(r"[\d_\-.]+$", "", a.get("JobName", "")) or a.get("JobName", "")
+                    quick_fails.setdefault((c["name"], stem), []).append(a)
+            else:
+                idle_part = max(0.0, ch - used)
+                idle += idle_part
+                eff = used / ch if ch else 1
+                if eff < CFG["low_eff"] and el > 600 and ncpu > 1 and stt == "COMPLETED":
+                    low_eff_jobs.append((c["name"], a, eff))
+        tot_alloc += alloc
+        tot_idle += idle
+        tot_failed += failed
+        tot_lost += lost
+        long_pd, held, never = [], [], []
+        for j in c["jobs"]:
+            if j.get("State") == "PENDING":
+                sub = iso_epoch(j.get("Submit"))
+                why = str(j.get("Reason") or "").strip("() ")
+                if why == "DependencyNeverSatisfied":
+                    never.append((sub or NOW, j))
+                elif why == "Dependency":
+                    continue   # waiting for another job, as planned
+                elif sub and NOW - sub > CFG["pending_h"] * 3600:
+                    (held if why == "JobHeldUser" else long_pd).append((sub, j))
+        if never:
+            j = sorted(never, key=lambda x: x[0])[0][1]
+            flags.add("never:%s:%s" % (c["name"], j.get("JobID")), "amber", "compute",
+                      "%d job(s) on %s can never start: the job they wait for failed" % (len(never), c["name"]),
+                      "e.g. %s (%s)" % (j.get("JobID"), trunc(j.get("Name"), 40)),
+                      "Cancel them, or resubmit without the dependency.")
+        if long_pd:   # keyed by the oldest one, so the item (and your OK) stays the same until it starts
+            j = sorted(long_pd, key=lambda x: x[0])[0][1]
+            flags.add("pd:%s:%s" % (c["name"], j.get("JobID")), "amber", "compute",
+                      "%d job(s) pending over %g h on %s" % (len(long_pd), CFG["pending_h"], c["name"]),
+                      "e.g. %s (%s), reason %s" % (j.get("JobID"), trunc(j.get("Name"), 40), j.get("Reason")),
+                      "Consider moving them to a less busy partition or cluster.")
+        if held:   # put on hold on purpose (scontrol hold): worth knowing, not a queue problem
+            j = sorted(held, key=lambda x: x[0])[0][1]
+            flags.add("held:%s:%s" % (c["name"], j.get("JobID")), "info", "compute",
+                      "%d job(s) on hold on %s" % (len(held), c["name"]),
+                      "e.g. %s (%s), submitted %s; it starts after scontrol release" % (
+                          j.get("JobID"), trunc(j.get("Name"), 40), ago(sorted(held, key=lambda x: x[0])[0][0])), "")
+        seen = {}
+        for j in c["jobs"]:
+            if j.get("State") in ("RUNNING", "PENDING"):
+                k = (j.get("Name"), j.get("WorkDir"))
+                seen.setdefault(k, []).append(j.get("JobID"))
+        for (nm, wd), ids in seen.items():
+            # tasks of one array job (123_0, 123_1) share a name and folder on purpose
+            if len(ids) > 1 and nm and len({str(x).split("_")[0] for x in ids}) > 1:
+                flags.add("dup:%s:%s" % (c["name"], nm), "amber", "compute",
+                          "Possible duplicate jobs on %s: %s" % (c["name"], trunc(nm, 40)),
+                          "%d jobs share a name and folder: %s" % (len(ids), ", ".join(ids[:6])),
+                          "Check that an agent didn't submit the same calculation twice.")
+        res.append({"name": c["name"], "ok": c["ok"], "running": r, "pending": pd, "cores": cores,
+                    "alloc_ch": round(alloc, 1), "idle_ch": round(idle, 1), "failed_ch": round(failed, 1), "lost_ch": round(lost, 1),
+                    "nfail": nfail, "error": c.get("error"), "sinfo": c.get("sinfo", [])[:12],
+                    "jobs": [{"id": j.get("JobID"), "name": j.get("Name"), "state": j.get("State"), "part": j.get("Partition"),
+                              "used": j.get("TimeUsed"), "limit": j.get("TimeLimit"), "cpus": j.get("CPUs"),
+                              "reason": j.get("Reason"), "by": j.get("_submitter", ""), "session": j.get("_session", "")}
+                             for j in c["jobs"]]})
+    for (cl, stem), lst in quick_fails.items():
+        if len(lst) < 3:
+            continue
+        # A burst of quick failures needs you while it may still be going on (an agent resubmitting a broken
+        # setup). Once a later job with the same name runs fine it's over; an old burst is only worth a note.
+        cobj = next((c for c in clusters if c["name"] == cl), {"acct": [], "jobs": []})
+        end_of = lambda a: iso_epoch(a.get("End")) or iso_epoch(a.get("Start")) or 0  # noqa: E731
+        last = max(lst, key=end_of)
+        t_last = end_of(last)
+        dirs = {a.get("WorkDir") for a in lst if a.get("WorkDir")}
+        same_name_ok, maybe_replacement = [], []
+        rows = [(a.get("JobID"), a.get("JobName"), (a.get("State") or "").split()[0] if a.get("State") else "",
+                 a.get("ExitCode") or "0:0", iso_epoch(a.get("Start")) or 0, a.get("WorkDir")) for a in cobj.get("acct", [])]
+        rows += [(j.get("JobID"), j.get("Name"), j.get("State"), "0:0", iso_epoch(j.get("Start")) or 0, j.get("WorkDir"))
+                 for j in cobj.get("jobs", [])]
+        for jid, name, stt, ec, st0, wd in rows:
+            good = (stt == "COMPLETED" and ec == "0:0") or (stt == "RUNNING" and NOW - st0 > 600)
+            if not good or st0 <= t_last:
+                continue
+            if (name or "").startswith(stem):
+                same_name_ok.append(jid)
+            elif wd and wd in dirs and st0 - t_last < 3 * 3600:
+                maybe_replacement.append("%s (%s, %s since %s)" % (jid, trunc(name, 40), stt.lower(), hm(st0)))
+        age = NOW - t_last if t_last else 0
+        if same_name_ok or age > 24 * 3600:
+            continue
+        ongoing = age < 2 * 3600
+        repl = (" A job started from the same folder soon after: %s." % maybe_replacement[0]) if maybe_replacement else ""
+        flags.add("qf:%s:%s" % (cl, stem), "red" if ongoing else "amber", "compute",
+                  "%d jobs named %s* failed within 5 min on %s" % (len(lst), trunc(stem, 30), cl),
+                  "Last failure: %s at %s (%s), exit %s.%s" % (last.get("JobID"), hm(t_last), ago(t_last), last.get("ExitCode"), repl),
+                  "An agent may be resubmitting a broken setup. Check its last edits." if ongoing else
+                  "No new failures for %s, so nothing is looping now.%s" % (
+                      ago(t_last).replace(" ago", ""), " If that job is the replacement, there's nothing to do." if repl else ""))
+    if low_eff_jobs:
+        low_eff_jobs.sort(key=lambda x: x[2])
+        cl, a, eff = low_eff_jobs[0]
+        flags.add("loweff:%s:%s" % (cl, a.get("JobID")), "amber", "compute",
+                  "%d finished job(s) used under %d%% of their CPUs" % (len(low_eff_jobs), CFG["low_eff"] * 100),
+                  "Worst: %s %s on %s at %d%% of %s cores" % (a.get("JobID"), trunc(a.get("JobName"), 30), cl, eff * 100, a.get("AllocCPUS")),
+                  "Ask for fewer cores, or fix the parallel settings.")
+    waste_pct = (tot_idle + tot_failed) / tot_alloc * 100 if tot_alloc >= 1 else None  # under 1 core-h a percentage is noise
+    if waste_pct is not None and waste_pct > 30 and tot_alloc > 20:
+        flags.add("waste", "amber", "compute", "%d%% of the last 48 h of compute was idle or failed" % waste_pct,
+                  "%.0f of %.0f core-hours" % (tot_idle + tot_failed, tot_alloc))
+    compute = {"alloc_ch": round(tot_alloc, 1), "idle_ch": round(tot_idle, 1), "failed_ch": round(tot_failed, 1), "lost_ch": round(tot_lost, 1),
+               "waste_pct": None if waste_pct is None else round(waste_pct, 1), "gpu_h": round(gpu_h, 1),
+               "running_cores": running_cores}
+    for f in flags.items:
+        f["source"] = "slurm"
+    return res, compute, flags.items
+
+
 def analyze_goal(gdesc, shared):
     flags = Flags()
     gname, gkey, gnode = gdesc["name"], gdesc["key"], gdesc["node"]
     use_contract(gkey, gname)
     contract = parse_contract()
     collected = shared["collected"]
-    clusters = shared["clusters"]
+    clusters = [dict(c, jobs=[j for j in c["jobs"] if j["_session"] == gkey],
+                     acct=[a for a in c["acct"] if a["_session"] == gkey]) for c in shared["clusters"]]
     scythe_txt = shared["scythe"]
     hosts = shared["hosts"]
     for f in shared["conn_flags"]:
@@ -2903,8 +3106,7 @@ def analyze_goal(gdesc, shared):
         flags.add("goal:tuiwarn", "info", "goal", "Codex shows %s warning(s) in the session" % warn_m.group(1),
                   "Press F2 in the tmux session to read it, or mctl peek %s." % gkey)
     # Codex waiting on a long background command (often a script watching its jobs): fine while its jobs are queued or running
-    my_dirs = (shared.get("goal_dirs") or {}).get(gkey) or []
-    own_now = own_jobs(clusters, my_dirs)[0]
+    own_now = [j for c in clusters for j in c["jobs"]]
     bgm = re.search(r"Waiting for background terminal \((?:(\d+)h )?(\d+)m", "\n".join(tail[-16:])) if busy else None
     bgwait = None
     if bgm and main and not paused and not m:
@@ -2988,154 +3190,8 @@ def analyze_goal(gdesc, shared):
     plan_done = sum(1 for p in plan or [] if str(p.get("status", "")).lower() in ("completed", "done", "complete"))
     plan_now = next((p["step"] for p in plan or [] if "progress" in str(p.get("status", "")).lower()), "")
 
-    # ---- jobs and compute
-    submitted = {}
-    for s in sessions:
-        for ev in s.get("notable", []):
-            if ev.get("jobid"):
-                submitted[ev["jobid"]] = s.get("label", "?")
-    res = []
-    tot_alloc = tot_idle = tot_failed = tot_lost = gpu_h = 0.0
-    low_eff_jobs, quick_fails = [], {}
-    other_dirs = [c for k, v in (shared.get("goal_dirs") or {}).items() if k != gkey for c in v]
-
-    def elsewhere(wd):   # a job run from another session's folder (and not from this one's): flagged on that session's page
-        wd = str(wd or "").rstrip("/")
-        inside = lambda dirs: any(wd == c or wd.startswith(c + "/") for c in dirs)
-        return bool(wd) and not inside(my_dirs) and inside(other_dirs)
-    running_cores = 0
-    for c in clusters:
-        r = sum(1 for j in c["jobs"] if j.get("State") == "RUNNING")
-        pd = sum(1 for j in c["jobs"] if j.get("State") == "PENDING")
-        cores = sum(int(j.get("CPUs") or 0) for j in c["jobs"] if j.get("State") == "RUNNING")
-        running_cores += cores
-        alloc = idle = failed = lost = 0.0
-        nfail = 0
-        for a in c["acct"]:
-            el = float(a.get("ElapsedRaw") or 0)
-            ncpu = float(a.get("AllocCPUS") or 0)
-            ch = el * ncpu / 3600.0
-            stt = (a.get("State") or "").split()[0]
-            tres = a.get("ReqTRES") or ""
-            mg = re.search(r"gres/gpu(?::[^=,]+)?=(\d+)", tres)
-            if mg:
-                gpu_h += el * int(mg.group(1)) / 3600.0
-            if stt in ("RUNNING", "PENDING", "REQUEUED", "RESIZING", "SUSPENDED") or ch <= 0:
-                continue
-            if stt in ("NODE_FAIL", "BOOT_FAIL", "PREEMPTED"):
-                lost += ch  # the cluster killed it (outage, hardware, preemption): not the agent's waste
-                continue
-            alloc += ch
-            used = max(slurm_secs(a.get("TotalCPU")), a.get("_steps_cpu", 0.0)) / 3600.0
-            if stt in ("FAILED", "OUT_OF_MEMORY", "DEADLINE"):
-                failed += ch
-                nfail += 1
-                if el < 300 and not elsewhere(a.get("WorkDir")):
-                    stem = re.sub(r"[\d_\-.]+$", "", a.get("JobName", "")) or a.get("JobName", "")
-                    quick_fails.setdefault((c["name"], stem), []).append(a)
-            else:
-                idle_part = max(0.0, ch - used)
-                idle += idle_part
-                eff = used / ch if ch else 1
-                if eff < CFG["low_eff"] and el > 600 and ncpu > 1 and stt == "COMPLETED" and not elsewhere(a.get("WorkDir")):
-                    low_eff_jobs.append((c["name"], a, eff))
-        tot_alloc += alloc
-        tot_idle += idle
-        tot_failed += failed
-        tot_lost += lost
-        long_pd, held, never = [], [], []
-        for j in c["jobs"]:
-            if j.get("State") == "PENDING" and not elsewhere(j.get("WorkDir")):
-                sub = iso_epoch(j.get("Submit"))
-                why = str(j.get("Reason") or "").strip("() ")
-                if why == "DependencyNeverSatisfied":
-                    never.append((sub or NOW, j))
-                elif why == "Dependency":
-                    continue   # waiting for another job, as planned
-                elif sub and NOW - sub > CFG["pending_h"] * 3600:
-                    (held if why == "JobHeldUser" else long_pd).append((sub, j))
-        if never:
-            j = sorted(never, key=lambda x: x[0])[0][1]
-            flags.add("never:%s:%s" % (c["name"], j.get("JobID")), "amber", "compute",
-                      "%d job(s) on %s can never start: the job they wait for failed" % (len(never), c["name"]),
-                      "e.g. %s (%s)" % (j.get("JobID"), trunc(j.get("Name"), 40)),
-                      "Cancel them, or resubmit without the dependency.")
-        if long_pd:   # keyed by the oldest one, so the item (and your OK) stays the same until it starts
-            j = sorted(long_pd, key=lambda x: x[0])[0][1]
-            flags.add("pd:%s:%s" % (c["name"], j.get("JobID")), "amber", "compute",
-                      "%d job(s) pending over %g h on %s" % (len(long_pd), CFG["pending_h"], c["name"]),
-                      "e.g. %s (%s), reason %s" % (j.get("JobID"), trunc(j.get("Name"), 40), j.get("Reason")),
-                      "Consider moving them to a less busy partition or cluster.")
-        if held:   # put on hold on purpose (scontrol hold): worth knowing, not a queue problem
-            j = sorted(held, key=lambda x: x[0])[0][1]
-            flags.add("held:%s:%s" % (c["name"], j.get("JobID")), "info", "compute",
-                      "%d job(s) on hold on %s" % (len(held), c["name"]),
-                      "e.g. %s (%s), submitted %s; it starts after scontrol release" % (
-                          j.get("JobID"), trunc(j.get("Name"), 40), ago(sorted(held, key=lambda x: x[0])[0][0])), "")
-        seen = {}
-        for j in c["jobs"]:
-            if j.get("State") in ("RUNNING", "PENDING") and not elsewhere(j.get("WorkDir")):
-                k = (j.get("Name"), j.get("WorkDir"))
-                seen.setdefault(k, []).append(j.get("JobID"))
-        for (nm, wd), ids in seen.items():
-            # tasks of one array job (123_0, 123_1) share a name and folder on purpose
-            if len(ids) > 1 and nm and len({str(x).split("_")[0] for x in ids}) > 1:
-                flags.add("dup:%s:%s" % (c["name"], nm), "amber", "compute",
-                          "Possible duplicate jobs on %s: %s" % (c["name"], trunc(nm, 40)),
-                          "%d jobs share a name and folder: %s" % (len(ids), ", ".join(ids[:6])),
-                          "Check that an agent didn't submit the same calculation twice.")
-        res.append({"name": c["name"], "ok": c["ok"], "running": r, "pending": pd, "cores": cores,
-                    "alloc_ch": round(alloc, 1), "idle_ch": round(idle, 1), "failed_ch": round(failed, 1), "lost_ch": round(lost, 1),
-                    "nfail": nfail, "error": c.get("error"), "sinfo": c.get("sinfo", [])[:12],
-                    "jobs": [{"id": j.get("JobID"), "name": j.get("Name"), "state": j.get("State"), "part": j.get("Partition"),
-                              "used": j.get("TimeUsed"), "limit": j.get("TimeLimit"), "cpus": j.get("CPUs"),
-                              "reason": j.get("Reason"), "by": submitted.get(j.get("JobID", "").split("_")[0], "")}
-                             for j in c["jobs"]][:60]})
-    for (cl, stem), lst in quick_fails.items():
-        if len(lst) < 3:
-            continue
-        # A burst of quick failures needs you while it may still be going on (an agent resubmitting a broken
-        # setup). Once a later job with the same name runs fine it's over; an old burst is only worth a note.
-        cobj = next((c for c in clusters if c["name"] == cl), {"acct": [], "jobs": []})
-        end_of = lambda a: iso_epoch(a.get("End")) or iso_epoch(a.get("Start")) or 0  # noqa: E731
-        last = max(lst, key=end_of)
-        t_last = end_of(last)
-        dirs = {a.get("WorkDir") for a in lst if a.get("WorkDir")}
-        same_name_ok, maybe_replacement = [], []
-        rows = [(a.get("JobID"), a.get("JobName"), (a.get("State") or "").split()[0] if a.get("State") else "",
-                 a.get("ExitCode") or "0:0", iso_epoch(a.get("Start")) or 0, a.get("WorkDir")) for a in cobj.get("acct", [])]
-        rows += [(j.get("JobID"), j.get("Name"), j.get("State"), "0:0", iso_epoch(j.get("Start")) or 0, j.get("WorkDir"))
-                 for j in cobj.get("jobs", [])]
-        for jid, name, stt, ec, st0, wd in rows:
-            good = (stt == "COMPLETED" and ec == "0:0") or (stt == "RUNNING" and NOW - st0 > 600)
-            if not good or st0 <= t_last:
-                continue
-            if (name or "").startswith(stem):
-                same_name_ok.append(jid)
-            elif wd and wd in dirs and st0 - t_last < 3 * 3600:
-                maybe_replacement.append("%s (%s, %s since %s)" % (jid, trunc(name, 40), stt.lower(), hm(st0)))
-        age = NOW - t_last if t_last else 0
-        if same_name_ok or age > 24 * 3600:
-            continue
-        ongoing = age < 2 * 3600
-        repl = (" A job started from the same folder soon after: %s." % maybe_replacement[0]) if maybe_replacement else ""
-        flags.add("qf:%s:%s" % (cl, stem), "red" if ongoing else "amber", "compute",
-                  "%d jobs named %s* failed within 5 min on %s" % (len(lst), trunc(stem, 30), cl),
-                  "Last failure: %s at %s (%s), exit %s.%s" % (last.get("JobID"), hm(t_last), ago(t_last), last.get("ExitCode"), repl),
-                  "An agent may be resubmitting a broken setup. Check its last edits." if ongoing else
-                  "No new failures for %s, so nothing is looping now.%s" % (
-                      ago(t_last).replace(" ago", ""), " If that job is the replacement, there's nothing to do." if repl else ""))
-    if low_eff_jobs:
-        low_eff_jobs.sort(key=lambda x: x[2])
-        cl, a, eff = low_eff_jobs[0]
-        flags.add("loweff:%s:%s" % (cl, a.get("JobID")), "amber", "compute",
-                  "%d finished job(s) used under %d%% of their CPUs" % (len(low_eff_jobs), CFG["low_eff"] * 100),
-                  "Worst: %s %s on %s at %d%% of %s cores" % (a.get("JobID"), trunc(a.get("JobName"), 30), cl, eff * 100, a.get("AllocCPUS")),
-                  "Ask for fewer cores, or fix the parallel settings.")
-    waste_pct = (tot_idle + tot_failed) / tot_alloc * 100 if tot_alloc >= 1 else None  # under 1 core-h a percentage is noise
-    if waste_pct is not None and waste_pct > 30 and tot_alloc > 20:
-        flags.add("waste", "amber", "compute", "%d%% of the last 48 h of compute was idle or failed" % waste_pct,
-                  "%.0f of %.0f core-hours" % (tot_idle + tot_failed, tot_alloc))
+    res, compute, scheduler_flags = slurm_resources(clusters)
+    flags.items.extend(scheduler_flags)
 
     node = (ndoc or {}).get("node") or {}
     if node:
@@ -3362,7 +3418,7 @@ def analyze_goal(gdesc, shared):
     if not contract["goal"] and not goal_text:
         flags.add("contract:empty", "info", "integrity", "The contract has no goal text yet",
                   "Fill contract/goal_contract.md so the checks know what matters.")
-    contract_flags(flags, contract, cst, res, {"alloc_ch": tot_alloc}, node, gnode, codex_goal)
+    contract_flags(flags, contract, cst, res, compute, node, gnode, codex_goal)
     storage = storage_update(gkey, (ndoc or {}).get("storage"), flags)
 
     # ---- instructions you typed
@@ -3408,7 +3464,8 @@ def analyze_goal(gdesc, shared):
         sys.stderr.write("terms %s: %s\n" % (gkey, e))
         terms = None
     try:
-        prog = progress_report(gkey, flags, my_dirs, clusters, agent_msgs, crit_rows, ndoc, paused, agent_up, shared, gnode)
+        own_acct = [dict(a, _cl=c["name"]) for c in clusters for a in c["acct"]]
+        prog = progress_report(gkey, flags, own_now, own_acct, agent_msgs, crit_rows, ndoc, paused, agent_up, shared, gnode)
     except Exception as e:  # noqa: a bad record must not take the page down
         sys.stderr.write("progress %s: %s\n" % (gkey, e))
         prog = None
@@ -3439,7 +3496,7 @@ def analyze_goal(gdesc, shared):
     # ---- history + sparklines
     os.makedirs(os.path.join(STATE, "history"), exist_ok=True)
     hist_path = os.path.join(STATE, "history", gkey + ".jsonl")
-    hist_line = {"t": int(NOW), "cores": running_cores,
+    hist_line = {"t": int(NOW), "slurm_scope": "session", "cores": compute["running_cores"],
                  "jobs_r": sum(r["running"] for r in res), "jobs_pd": sum(r["pending"] for r in res),
                  "load": (node.get("load") or [None])[0] if node else None,
                  "gpu": max([g.get("util", 0) for g in node.get("gpus", [])] or [None]) if node else None,
@@ -3450,11 +3507,12 @@ def analyze_goal(gdesc, shared):
             hist.append(json.loads(line))
         except ValueError:
             pass
-    if not hist or NOW - hist[-1].get("t", 0) > 60:
+    if not hist or hist[-1].get("slurm_scope") != "session" or NOW - hist[-1].get("t", 0) > 60:
         hist.append(hist_line)
         with open(hist_path, "w", encoding="utf-8") as f:
             f.write("\n".join(json.dumps(h) for h in hist[-2000:]) + "\n")
-    day = [h for h in hist if NOW - h.get("t", 0) < 86400]
+    # Earlier samples mixed account-wide Slurm counts with this agent's activity.
+    day = [h for h in hist if h.get("slurm_scope") == "session" and NOW - h.get("t", 0) < 86400]
 
     ref_path = os.path.join(STATE, "referee", gkey + ".md")
     referee = rd(ref_path, "")
@@ -3475,6 +3533,7 @@ def analyze_goal(gdesc, shared):
                  "warnings": int(warn_m.group(1)) if warn_m else 0, "busy": busy, "bgwait": bgwait},
         "progress": prog,
         "plan": {"steps": plan or [], "done": plan_done, "now": plan_now, "ts": plan_ts, "expl": plan_expl},
+        "slurm_evidence": gdesc["slurm_evidence"],
         "flags": flags.sorted(), "resources": res, "node": node, "scythe": scythe_txt,
         "storage": storage,
         "ccard": {"path": os.path.relpath(CONTRACT, MC_DIR), "codes": cst.get("codes") or {}, "specs": sorted((cst.get("specs_seen") or {}).items()),
@@ -3483,9 +3542,7 @@ def analyze_goal(gdesc, shared):
                   "rules": {n: {"op": e["op"], "val": e["val"], "auto": e["auto"], "tag": e["tag"]} for n, e in CT.watch_entries(contract["raw"]).items()},
                   "proposals": [{k: p[k] for k in ("id", "text", "action")} for p in CT.proposals(contract["raw"])],
                   "codex_goal": codex_goal},
-        "compute": {"alloc_ch": round(tot_alloc, 1), "idle_ch": round(tot_idle, 1), "failed_ch": round(tot_failed, 1), "lost_ch": round(tot_lost, 1),
-                    "waste_pct": None if waste_pct is None else round(waste_pct, 1), "gpu_h": round(gpu_h, 1),
-                    "running_cores": running_cores},
+        "compute": compute,
         "params": {"table": ptable, "scan": {k: params.get(k) for k in ("files", "dirs", "roots", "truncated", "note", "cached", "t")}},
         "changes": changes[-20:], "instructions": instr, "timeline": tl, "criteria": crit_rows, "memory": memory, "terms": terms,
         "measured": [{k: m.get(k) for k in ("epoch", "src", "cmd", "file", "metrics", "n_test", "who")} for m in measured[-30:]],
@@ -4512,12 +4569,7 @@ def analyze():
         shared["full_flags"] = keep_full_flags(shared)
     except Exception as e:
         sys.stderr.write("keep full: %s\n" % e)
-    shared["goal_dirs"] = {}   # each session's working folders: jobs inside another session's folder are its business
-    for g in goals:
-        try:
-            shared["goal_dirs"][g["key"]] = [c.rstrip("/") for c in goal_doc(g).get("goal_cwds") or [] if c and c != "/"]
-        except Exception:  # noqa
-            pass
+    attribute_slurm_jobs(goals, shared["clusters"])
     for g in goals:
         snap = analyze_goal(g, shared)
         snaps.append(snap)
@@ -4538,8 +4590,11 @@ def analyze():
         wjson(os.path.join(STATE, "launch.json"), LAUNCH)
     except OSError:
         pass
+    ov = overview(shared, real + [x for x in snaps if x.get("pseudo")])
     REDS = [{"k": x["key"] + ":" + f["key"], "t": "%s: %s" % (x["session"], f["title"])} for x in real for f in x["flags"] if f["sev"] == "red"]
     REDS += [{"k": f["key"], "t": f["title"]} for f in shared["conn_flags"] if f.get("sev") == "red"]
+    REDS += [{"k": "slurm:" + f["key"], "t": f["title"]} for f in ov["flags"]
+             if f.get("source") == "slurm" and f["sev"] == "red" and not f.get("gkey")]
     global CAMPAIGNS
     CAMPAIGNS = []
     if CAMP:
@@ -4563,7 +4618,6 @@ def analyze():
             CAMP.write_pages(CAMPAIGNS, nav, shared.get("collected"), sys.modules[__name__])
         except Exception as e:
             sys.stderr.write("campaign pages: %s\n" % e)
-    snaps = real + [x for x in snaps if x.get("pseudo")]
     keep = {x["key"] for x in real}
     keep_conv = {x["key"] for x in real if (x.get("conv") or {}).get("page")}
     try:  # pages and history files of sessions no longer listed (renamed or ended more than a day ago)
@@ -4579,7 +4633,6 @@ def analyze():
                 shutil.rmtree(os.path.join(cdir, k), ignore_errors=True)
     except OSError as e:
         sys.stderr.write("cleanup: %s\n" % e)
-    ov = overview(shared, snaps)
     ov["nav"] = nav
     if CAMP and CAMPAIGNS:
         try:
@@ -4595,7 +4648,13 @@ def analyze():
 
 def overview(shared, snaps):
     real = [x for x in snaps if not x.get("pseudo")]
-    base = snaps[0]
+    resources, compute, scheduler_flags = slurm_resources(shared["clusters"])
+    scheduler = {f["key"]: f for f in scheduler_flags}
+    previous = rjson(os.path.join(STATE, "snapshot.json"), {}) or {}
+    history = [h for h in previous.get("history") or [] if NOW - h.get("t", 0) < 86400]
+    if not history or NOW - history[-1].get("t", 0) > 60:
+        history.append({"t": int(NOW), "cores": compute["running_cores"],
+                        "jobs_r": sum(r["running"] for r in resources), "jobs_pd": sum(r["pending"] for r in resources)})
     flags, seen = [], set()
     for f in shared["conn_flags"]:
         if f["key"] not in seen:
@@ -4604,9 +4663,18 @@ def overview(shared, snaps):
     gone = {f["key"] for x in snaps for f in x["flags"] if f.get("acked")}   # dismissed on a session page: not repeated here
     for x in snaps:
         for f in x["flags"]:
-            if f["area"] == "compute" and f["key"] not in seen and f["key"] not in gone:
+            if f.get("source") == "slurm":
+                # Keep session actions on an overview warning only when it describes the same jobs.
+                account = scheduler.get(f["key"])
+                if account and (account["title"], account["detail"]) == (f["title"], f["detail"]):
+                    scheduler[f["key"]] = f
+                elif not f.get("acked"):
+                    flags.append(dict(f, key="g:%s:%s" % (x["key"], f["key"]), goal=x["key"],
+                                      title="%s: %s" % (x["session"], f["title"])))
+            elif f["area"] == "compute" and f["key"] not in seen and f["key"] not in gone:
                 seen.add(f["key"])
                 flags.append(dict(f))
+    flags.extend(dict(f) for f in scheduler.values() if not f.get("acked"))
     for x in real:
         for f in x["flags"]:
             if f["area"] in GOAL_AREAS:
@@ -4647,7 +4715,7 @@ def overview(shared, snaps):
                            "last": le or None, "calls": x.get("calls"), "role": x.get("role")})
     others.sort(key=lambda o: -(o["last"] or 0))
     return {"generated": NOW, "collected": shared["collected"], "goals": cards, "flags": flags, "hosts": shared["hosts"],
-            "resources": base["resources"], "compute": base["compute"], "history": base.get("history") or [], "nodes": nodes,
+            "resources": resources, "compute": compute, "history": history, "nodes": nodes,
             "others": others[:30], "instructions": [dict(u, goal=x["key"]) for x in real for u in x.get("instructions", [])]}
 
 
@@ -4820,6 +4888,7 @@ def render_overview(ov):
                 esc(x["host"]), esc(x["kind"]), esc(ago(x["last"])), esc(x["calls"]), esc(trunc(x["cwd"], 60))))
         sessions.append("</table></details>")
     compute = ['<section class="card"%s>%s</section>' % (sec("o", "resources"), resources_html(ov["resources"], ov["nodes"], ov["compute"], ov["history"]))]
+    compute.append(slurm_jobs_html(ov["resources"], "o"))
     comp = [f for f in ov["flags"] if f["area"] in ("compute", "connection") and not f.get("needs_you")]
     if comp:
         compute.append('<section class="card"%s><h2>Watchdog</h2>%s</section>' % (sec("o", "watchdog"), "".join(flag_html(f, bar=False) for f in comp)))
@@ -5313,6 +5382,28 @@ KIND_PILL = {"submit": ("submit", "ok"), "cancel": ("cancel", "warn"), "alloc": 
              "edit": ("edit", "neu"), "git": ("git", "neu"), "agent": ("agent", "dec"), "goal": ("goal", "dec"),
              "ssh": ("ssh", "neu"), "plan": ("plan", "dec"), "error": ("error", "bad"), "event": ("event", "warn"),
              "you": ("you", "you"), "decision": ("decision", "dec"), "other": ("cmd", "neu")}
+
+
+def slurm_jobs_html(resources, scope):
+    if not resources:
+        return ""
+    out = ["<details" + sec(scope, "slurm") + "><summary>Slurm jobs</summary>"]
+    if not any(r["jobs"] for r in resources):
+        message = "No Slurm jobs linked to this session." if scope == "g" else "No Slurm jobs in the queue."
+        if not all(r["ok"] for r in resources):
+            message = "No jobs visible in the available scheduler data."
+        return out[0] + '<div class="empty">%s</div></details>' % message
+    out.append("<table><tr><th>Cluster</th><th>Job</th><th>Name</th><th>State</th><th>Partition</th>"
+               "<th>Time</th><th>Cores</th><th>%s</th></tr>" % ("Submitted by" if scope == "g" else "Session"))
+    for r in resources:
+        for j in r["jobs"][:60]:
+            who = j["by"] if scope == "g" else j.get("session")
+            out.append("<tr><td>%s</td><td class=mono>%s</td><td>%s</td><td>%s</td><td>%s</td><td class=mut>%s / %s</td><td>%s</td><td class=mut>%s</td></tr>" % (
+                esc(r["name"]), esc(j["id"]), esc(trunc(j["name"], 40)), esc(j["state"]) + ((" <span class=mut>(%s)</span>" % esc(j["reason"])) if j["state"] == "PENDING" else ""),
+                esc(j["part"]), esc(j["used"]), esc(j["limit"]), esc(j["cpus"]), esc(who or "\u2013")))
+        if len(r["jobs"]) > 60:
+            out.append('<tr><td colspan="8" class="mut">Showing 60 of %d jobs on %s.</td></tr>' % (len(r["jobs"]), esc(r["name"])))
+    return "".join(out) + "</table></details>"
 
 
 def resources_html(resources, nodes, c, hist):
@@ -6406,14 +6497,7 @@ def render(s):
     else:
         activity.append("<details" + sec("g", "screen") + "><summary>Live screen: tmux %s (last %d lines)</summary><pre>%s</pre></details>" % (
             esc(s["session"]), len(s["pane"]), esc("\n".join(s["pane"])) or "(nothing captured)"))
-    if s["resources"]:
-        compute.append("<details" + sec("g", "slurm") + "><summary>Slurm jobs</summary><table><tr><th>Cluster</th><th>Job</th><th>Name</th><th>State</th><th>Partition</th><th>Time</th><th>Cores</th><th>Submitted by</th></tr>")
-        for r in s["resources"]:
-            for j in r["jobs"]:
-                compute.append("<tr><td>%s</td><td class=mono>%s</td><td>%s</td><td>%s</td><td>%s</td><td class=mut>%s / %s</td><td>%s</td><td class=mut>%s</td></tr>" % (
-                    esc(r["name"]), esc(j["id"]), esc(trunc(j["name"], 40)), esc(j["state"]) + ((" <span class=mut>(%s)</span>" % esc(j["reason"])) if j["state"] == "PENDING" else ""),
-                    esc(j["part"]), esc(j["used"]), esc(j["limit"]), esc(j["cpus"]), esc(j["by"] or "\u2013")))
-        compute.append("</table></details>")
+    compute.append(slurm_jobs_html(s["resources"], "g"))
     activity.append("<details" + sec("g", "sessions") + "><summary>Agent sessions (%d)</summary><table><tr><th>Agent</th><th>Host</th><th>Kind</th><th>Last active</th><th>Calls</th><th>Errors</th><th>Tokens</th><th>Folder</th></tr>" % len(s["sessions"]))
     for x in s["sessions"]:
         activity.append("<tr><td>%s%s</td><td>%s</td><td>%s</td><td class=mut>%s</td><td>%s</td><td>%s</td><td class=mut>%s</td><td class='mut small mono'>%s</td></tr>" % (

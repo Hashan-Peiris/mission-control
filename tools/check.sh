@@ -36,4 +36,5 @@ EOF
 if python3 -m pyflakes --version > /dev/null 2>&1; then
   python3 -m pyflakes lib/*.py
 fi
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
 echo "checks passed"

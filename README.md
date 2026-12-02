@@ -469,11 +469,14 @@ With a single goal running, you can leave out `--goal`.
   - bursts of quick failures while they may still be happening (cleared once a later job runs fine),
     duplicate submissions (tasks of one array job don't count) and long-pending jobs (jobs on hold
     are shown as a note, jobs waiting on another job are left alone, and jobs whose dependency failed
-    are flagged because they can never start). A job run from another session's folder shows on that
-    session's page, not on every page.
+    are flagged because they can never start).
   - low CPU efficiency
   - idle GPUs that are holding memory
   - which agent submitted each job
+
+The main Compute tab shows the account queue. A session's Compute tab shows jobs linked by a recorded
+submission or the most specific matching working folder. Jobs with ambiguous ownership appear only
+on the main dashboard.
 
 ## Optional extras (edit `config.env`)
 
