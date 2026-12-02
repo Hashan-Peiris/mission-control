@@ -24,13 +24,20 @@ your system's dark or light setting; these are dark.
 
 **The dashboard.** What needs you across all sessions comes first: here, a question on the agent's
 screen you can answer with one tap, a rule change it asked for, an edit that broke the contract, and
-acceptance criteria it proposed. Below are the sessions with their state and latest words.
+acceptance criteria it proposed. The **Sessions** tab lists sessions by host. **Compute** shows resources and watchdog items,
+and **Campaigns** appears when there are campaign cards. On a session page, **Overview** holds the latest
+messages and progress, **Compute** shows jobs and resources, **Review** holds criteria and contract
+checks, and **Activity** shows the timeline and tmux screen. Items that need you stay above the tabs.
 
 ![The dashboard](docs/img/overview.png)
 
-**The top bar** on every page has one pill per session, coloured by its state, with a thin line between
-machines (hover a pill to see its machine). With more than `NAV_MAX` sessions (8 by default) it keeps
-only the session you are on and those that need you, and **All N** opens every session grouped by machine.
+**The top bar** shows pinned shortcuts in your chosen order. Open **Sessions** and choose **Pin**
+beside any session or campaign to keep its shortcut in the header. Choose **Pinned** to remove the pin.
+Drag a pinned shortcut before or after another to change its position, including across rows. On touch
+screens, drag the dotted grip. With the keyboard, focus a pin and press **Alt+Left** or **Alt+Right**.
+Your pins and their order are saved in this browser for the dashboard address you use. They wrap
+onto extra rows when space is tight. Automatic shortcuts use the remaining space, with red and amber items first. Above `NAV_MAX`
+sessions (8 by default), automatic session shortcuts cover the current session and active alerts.
 
 **Needs you, on a session page.** Every item says what makes it go away by itself and has Ask agent and
 Dismiss. The agent's answers show under the item ("intended" here), and its requests are laid out as the
@@ -49,7 +56,9 @@ and after, and buttons to check what it remembers, remind it, or pin the rules i
 ![Memory across compactions](docs/img/memory.png)
 
 **The conversation.** Everything you and the agents said, sub-agents included, with each compaction's
-summary folded in place and a box to message the agent as if you were at its terminal.
+summary folded in place and a box to message the agent as if you were at its terminal. The chat
+opens on the latest 60 messages. Use **Older messages** and **Newer messages** to browse, or
+**Latest** to jump back. Search and the role filters cover the full conversation.
 
 ![The conversation](docs/img/conversation.png)
 

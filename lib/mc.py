@@ -3553,9 +3553,9 @@ def contract_card_html(s):
             o.append('<tr><td class=mono>%s</td><td class=mut>%s%s</td><td>%s</td><td class="mcell">%s</td></tr>' % (esc(row["name"]), esc(row["rule"]), src, vals, menu))
         o.append("</table></div>")
     o.append('<div class="cform" data-ckey="%s"><span class="small mut">Add a rule</span>'
-             '<input name="name" placeholder="ENCUT" maxlength="40" autocapitalize="characters" list="cnames-%s">'
-             '<select name="rule_op"><option>==</option><option>&lt;=</option><option>&gt;=</option><option value="in">in (A|B)</option></select>'
-             '<input name="val" placeholder="520" maxlength="80"><button type="button" class="btn2 sm" data-cop="set" data-cconfirm="Add this rule?">Add</button>'
+             '<input data-draft id="rule-name" name="name" placeholder="ENCUT" maxlength="40" autocapitalize="characters" list="cnames-%s">'
+             '<select data-draft id="rule-op" name="rule_op"><option>==</option><option>&lt;=</option><option>&gt;=</option><option value="in">in (A|B)</option></select>'
+             '<input data-draft id="rule-value" name="val" placeholder="520" maxlength="80"><button type="button" class="btn2 sm" data-cop="set" data-cconfirm="Add this rule?">Add</button>'
              '<datalist id="cnames-%s">%s</datalist><div class="actmsg"></div></div>' % (
                  esc(k), esc(k), esc(k), "".join('<option value="%s">' % esc(n) for n in CT.SCAN_NAMES if n != "POT_*")))
     crit = cc.get("criteria") or []
@@ -3566,7 +3566,7 @@ def contract_card_html(s):
                 {"label": "Remove", "op": "uncriterion", "text": t, "danger": True, "confirm": "Remove this criterion?\n\n" + t}, "btn2 sm")) for t in crit))
     else:
         o.append('<div class="small mut">None yet. They let the checks tell finished from unfinished work.</div>')
-    o.append('<div class="cform" data-ckey="%s"><input name="text" class="wide" placeholder="Force error on the test set <= 30 meV/A" maxlength="300">'
+    o.append('<div class="cform" data-ckey="%s"><input data-draft id="criterion-text" name="text" class="wide" placeholder="Force error on the test set <= 30 meV/A" maxlength="300">'
              '<button type="button" class="btn2 sm" data-cop="criterion" data-cconfirm="Add this criterion?">Add criterion</button><div class="actmsg"></div></div>' % esc(k))
     if cc.get("log"):
         o.append('<details class="clog"><summary class="small mut">Recent contract changes</summary><ul class="clist small">%s</ul></details>' % "".join(
@@ -3793,19 +3793,41 @@ function md(t){var o=[],p=[],b=[],c=false,tb=[];function fp(){if(p.length){o.pus
  if(c){b.push(l);return;} if(!l.trim()){f();return;} var h=l.match(/^\s*#{1,4}\s+(.*)/),li=l.match(/^\s*(?:[-*]|\d+[.)])\s+(.*)/);
  if(h){f();o.push('<div class="mdh">'+inl(h[1])+'</div>');}else if(li){f();o.push('<div class="mdli">• '+inl(li[1])+'</div>');}else p.push(l);});
  if(c)o.push('<pre>'+esc(b.join('\n'))+'</pre>');f();return o.join('');}
-function day(e){return new Date(e*1000).toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric',year:'numeric'});}
-function tm(e){return new Date(e*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});}
+var dateFormat=new Intl.DateTimeFormat(undefined,{weekday:'long',month:'short',day:'numeric',year:'numeric'});
+var timeFormat=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
+function day(e){return dateFormat.format(e*1000);}
+function tm(e){return timeFormat.format(e*1000);}
 function who(m){var n=NAME[m.r]||m.r;if(m.r==='task')return n+' '+esc(m.w||'sub-agent');if(m.r==='agent'&&m.w&&m.w.indexOf('main (')===0)return n+' · earlier session';if(m.r==='sub'||(m.r==='agent'&&m.w&&m.w!=='main'))n+=' · '+esc(m.w);return n;}
 function av(m){if(m.r==='sub')return 'S'+String(m.w||'').replace(/[^0-9]/g,'');return AV[m.r]||'?';}
 function on(r){var el=document.getElementById('f_'+(r==='compact'?'event':r));return !el||el.checked;}
 function idOf(m){return m.e+'|'+m.r+'|'+m.x.length+'|'+m.x.slice(0,60);}
-function atBottom(){return window.innerHeight+window.scrollY>=document.body.scrollHeight-160;}
-function toLatest(){if(O.value==='new')window.scrollTo(0,0);else window.scrollTo(0,document.body.scrollHeight);}
-function render(){var q=(Q.value||'').toLowerCase();
- var items=D.filter(function(m){return on(m.r)&&(!q||m.x.toLowerCase().indexOf(q)>=0);}).concat(q||!P?[]:P.list().map(function(p){return {e:p.e,r:'user',x:p.x,pend:p};}));
- if(O.value==='new')items=items.slice().reverse();
+// Keep raw history searchable, but format and mount only the current page.
+var PAGE_SIZE=60,items=[],first=0,end=0,visible=null;
+var above=document.getElementById('chat-above'),below=document.getElementById('chat-below');
+function newestFirst(){return O.value==='new';}
+function scrollEdge(top){window.scrollTo(0,top?0:document.documentElement.scrollHeight);}
+function atLatest(){
+ return end===items.length&&(newestFirst()?window.scrollY<160:
+  window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-160);
+}
+window.mcConvAtLatest=atLatest;
+function showPage(start,stop){
+ first=start;end=stop;
+ var older=newestFirst()?below:above,newer=newestFirst()?above:below;
+ older.textContent='Older messages';older.hidden=first===0;
+ newer.textContent='Newer messages';newer.hidden=end===items.length;
+ var count=D.length.toLocaleString()+' messages';
+ if(items.length&&(first>0||end<items.length||Q.value)){
+  count+=' · showing '+(first+1).toLocaleString()+'–'+end.toLocaleString()+' of '+items.length.toLocaleString();
+ }
+ document.getElementById('n').textContent=count;
+ var page=items.slice(first,end);
+ if(newestFirst())page.reverse();
+ // A poll while reading history should keep expanded messages and selected text in place.
+ if(visible&&page.length===visible.length&&page.every(function(m,i){return m===visible[i];}))return;
+ visible=page;
  var h=[],lastDay='',pk=null,pe=0;
- items.forEach(function(m){var d=day(m.e);if(d!==lastDay){h.push('<div class="day"><span>'+d+'</span></div>');lastDay=d;pk=null;}
+ page.forEach(function(m){var d=day(m.e);if(d!==lastDay){h.push('<div class="day"><span>'+d+'</span></div>');lastDay=d;pk=null;}
   if(m.r==='event'){h.push('<div class="evt"><span>'+inl(m.x)+' · '+tm(m.e)+'</span></div>');pk=null;return;}
   if(m.pend){h.push(P.row(m.pend));pk=null;return;}
   if(m.r==='compact'){h.push('<details class="cmp"><summary>Context compacted · '+tm(m.e)+' · the agent carries on from this summary</summary><div class="mb">'+md(m.x)+'</div></details>');pk=null;return;}
@@ -3816,31 +3838,62 @@ function render(){var q=(Q.value||'').toLowerCase();
    '<div class="mb'+(long?' clip':'')+'" title="'+tm(m.e)+'">'+md(m.x)+'</div>'+(long?'<button class="more">Show all</button>':'')+'</div></div>');});
  L.innerHTML=h.join('')||'<div class="empty">No messages match.</div>';
  if(window.mcTermMark)window.mcTermMark(L);
- document.getElementById('n').textContent=D.length.toLocaleString()+' messages';}
+}
+function latestPage(){showPage(Math.max(0,items.length-PAGE_SIZE),items.length);}
+function refreshItems(follow){
+ var anchor=items[first],size=end-first,q=Q.value.toLowerCase(),enabled={};
+ ROLES.forEach(function(r){enabled[r]=on(r);});
+ enabled.compact=enabled.event;
+ items=D.filter(function(m){return enabled[m.r]!==false&&(!q||m.x.toLowerCase().indexOf(q)>=0);});
+ if(!q&&P&&enabled.user){
+  items=items.concat(P.list().map(function(p){return {e:p.e,r:'user',x:p.x,pend:p};}));
+ }
+ var pos=follow?-1:items.indexOf(anchor);
+ if(pos<0)latestPage();
+ else showPage(pos,Math.min(pos+size,items.length));
+}
+function turnPage(button,opposite){
+ var older=(button===above)!==newestFirst();
+ if(older)showPage(Math.max(0,first-PAGE_SIZE),first);
+ else showPage(end,Math.min(items.length,end+PAGE_SIZE));
+ // Land next to the messages the reader just left, in either sort order.
+ opposite.focus({preventScroll:true});
+ scrollEdge(opposite===above);
+}
+above.addEventListener('click',function(){turnPage(above,below);});
+below.addEventListener('click',function(){turnPage(below,above);});
 L.addEventListener('click',function(ev){var b=ev.target.closest('.more');if(!b)return;var mb=b.previousElementSibling;var c=mb.classList.toggle('clip');b.textContent=c?'Show all':'Show less';});
-var tmr;Q.addEventListener('input',function(){clearTimeout(tmr);tmr=setTimeout(render,200);});
+function resetView(){refreshItems(true);scrollEdge(newestFirst());}
+var tmr;Q.addEventListener('input',function(){clearTimeout(tmr);tmr=setTimeout(resetView,200);});
 try{var so=localStorage.getItem('mc.order');if(so)O.value=so;}catch(e){}
-O.addEventListener('change',function(){try{localStorage.setItem('mc.order',O.value);}catch(e){}render();toLatest();});
-ROLES.forEach(function(r){var el=document.getElementById('f_'+r);if(el)el.addEventListener('change',function(){el.parentNode.classList.toggle('off',!el.checked);render();});});
-document.getElementById('jump').addEventListener('click',toLatest);
+O.addEventListener('change',function(){try{localStorage.setItem('mc.order',O.value);}catch(e){}resetView();});
+ROLES.forEach(function(r){var el=document.getElementById('f_'+r);if(el)el.addEventListener('change',function(){el.parentNode.classList.toggle('off',!el.checked);resetView();});});
+document.getElementById('jump').addEventListener('click',function(){latestPage();scrollEdge(newestFirst());});
 function mine(){return D.filter(function(m){return m.r==='user';});}
+D.sort(function(a,b){return a.e-b.e;});
+if(P)P.seen(mine());
+resetView();
 var np=P?P.list().length:0;
-if(P)P.on(function(){var n=P.list().length,grew=n>np;np=n;render();if(grew||atBottom())toLatest();});
-D.sort(function(a,b){return a.e-b.e;});if(P)P.seen(mine());render();toLatest();
+if(P)P.on(function(){
+ var n=P.list().length,follow=n>np||atLatest();
+ np=n;refreshItems(follow);if(follow)scrollEdge(newestFirst());
+});
 // opened with mctl (http): pick up new messages every minute without reloading the page
 if(/^https?:/.test(location.protocol)){var pad=function(n){return (n<10?'0':'')+n;};
  window.mcConvPoll=function(){var d=new Date(),f='conv/'+encodeURIComponent(KEY)+'/'+d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'.js';
   fetch(f,{cache:'no-store'}).then(function(r){return r.ok?r.text():'';}).then(function(t){var i=t.indexOf('MC_CONV,'),j=t.lastIndexOf(');');if(i<0||j<0)return;
-   var arr=JSON.parse(t.slice(i+8,j)),seen={},add=0,bottom=atBottom();D.forEach(function(m){seen[idOf(m)]=1;});
+   var arr=JSON.parse(t.slice(i+8,j)),seen={},add=0,follow=atLatest();D.forEach(function(m){seen[idOf(m)]=1;});
    arr.forEach(function(m){if(!seen[idOf(m)]){D.push(m);add++;}});
-   if(add){D.sort(function(a,b){return a.e-b.e;});if(P)P.seen(mine());render();if(bottom)toLatest();}}).catch(function(){});};
+   if(add){D.sort(function(a,b){return a.e-b.e;});if(P)P.seen(mine());refreshItems(follow);if(follow)scrollEdge(newestFirst());}}).catch(function(){});};
  setInterval(window.mcConvPoll,30000);document.addEventListener('visibilitychange',function(){if(!document.hidden)window.mcConvPoll();});}
 })();
 """
 
 CONV_CSS = """
 .hback{color:inherit;text-decoration:none}.hback:hover{text-decoration:underline;text-underline-offset:4px}
-.ctl{position:sticky;top:var(--abh,48px);z-index:10;background:color-mix(in srgb,var(--bg) 88%,transparent);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+.convpage .appbar{background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none}
+.chat-turn:not([hidden]){display:block;margin:12px auto;padding:8px 16px}
+.ctl{position:sticky;top:var(--abh,48px);z-index:10;background:var(--bg);
 padding:10px 0;display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-bottom:1px solid var(--line);margin-bottom:4px}
 .ctl input[type=search]{flex:1;min-width:200px;padding:8px 14px;border-radius:99px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:14px}
 .ctl select,.ctl button{padding:6px 12px;border-radius:99px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:13px}
@@ -3868,6 +3921,20 @@ SEC_LABEL = dict(SECTIONS)
 def sec(scope, name, label=None):
     """Attributes that make a block hideable. scope: g = session pages, o = overview."""
     return ' data-sec="%s:%s" data-label="%s"' % (scope, esc(name), esc(label or SEC_LABEL.get(name, name)))
+
+
+def page_tabs(label, tabs):
+    """Render the campaign-style tab strip and its panels. The first panel opens by default."""
+    links, panels = [], []
+    for index, (key, title, count, content) in enumerate(tabs):
+        key = esc(key)
+        active = index == 0
+        badge = ' <span class="tn2">%s</span>' % esc(count) if count is not None else ""
+        links.append('<a id="tab-%s" href="#%s" role="tab" aria-controls="%s" aria-selected="%s"%s>%s%s</a>' % (
+            key, key, key, "true" if active else "false", ' class="on"' if active else ' tabindex="-1"', esc(title), badge))
+        panels.append('<div id="%s" data-tab="%s" role="tabpanel" aria-labelledby="tab-%s" tabindex="0"%s>%s</div>' % (
+            key, key, key, "" if active else " hidden", content))
+    return '<nav class="ctabs" role="tablist" aria-label="%s">%s</nav>%s' % (esc(label), "".join(links), "".join(panels))
 
 
 def hide_css():
@@ -3939,53 +4006,61 @@ def hue(key):
 
 
 def appbar(nav, cur=None, where="root", conv=False, collected=None):
-    """Sticky bar on every page: every agent session, grouped by host, one click away."""
+    """Shared header with a session switcher, automatic shortcuts, and browser-selected pins."""
     pre = {"root": "goals/", "campaigns": "../goals/"}.get(where, "")
     home = "dashboard.html" if where == "root" else "../dashboard.html"
     cpre = {"root": "campaigns/", "campaigns": ""}.get(where, "../campaigns/")
-    order, groups = [], {}
+    groups, campaign_links = {}, []
+
+    def add_link(key, name, href, tip, sev, dim, campaign=False):
+        current = key == cur
+        status = "gray" if dim else sev if sev in ("red", "amber") else ""
+        marker = "cdia" if campaign else "dot"
+        status_text = {"gray": "Inactive or unreachable", "red": "Red status", "amber": "Amber status"}.get(status, "No status alerts")
+        pin_key = key if campaign else "session:" + key
+        auto = ""
+        if current or (not dim and (campaign or status or len(nav) <= CFG["nav_max"])):
+            severity = {"red": 0, "amber": 1}.get(status, 2)
+            auto = ' data-auto-rank="%d"' % (2 * severity + (0 if campaign else 1))
+        return ('<div class="nav-entry"><a class="np%s%s%s" style="%s" href="%s" title="%s" data-nav-key="%s"%s%s>'
+                '<span class="%s %s" role="img" aria-label="%s"></span><span class="nav-name">%s</span></a>'
+                '<button type="button" class="nav-pin" aria-label="Pin %s to header" aria-pressed="false" hidden>Pin</button></div>') % (
+                    " cp" if campaign else "", " cur" if current else "", " dim" if dim else "", hue(key), esc(href), esc(tip),
+                    esc(pin_key), auto, ' aria-current="true"' if current else "", marker, status, status_text, esc(name), esc(name))
+
     for n in nav:
-        h = n.get("node") or "?"
-        if h not in groups:
-            groups[h] = []
-            order.append(h)
-        groups[h].append(n)
-    def pill(n, h):
-        # On a conversation page the other pills stay in conversation view, and this session's own pill goes back to its session page.
+        host = n.get("node") or "?"
         back = conv and n["key"] == cur
-        href = pre + n["key"] + (".conversation.html" if conv and n.get("conv") and not back else ".html")
-        tip = "Back to the %s session page" % n["name"] if back else "%s on %s" % (n["name"], h)
-        dot = "gray" if n.get("dim") else {"red": "red", "amber": "amber"}.get(n.get("sev"), "")
-        return '<a class="np%s%s" style="%s" href="%s" title="%s"><span class="dot %s"></span>%s</a>' % (
-            " cur" if n["key"] == cur else "", " dim" if n.get("dim") else "", hue(n["key"]), esc(href), esc(tip), dot,
-            esc(trunc(n["name"], 30)))
+        suffix = ".conversation.html" if conv and n.get("conv") and not back else ".html"
+        tip = "Back to the %s session page" % n["name"] if back else "%s on %s" % (n["name"], host)
+        groups.setdefault(host, []).append(add_link(n["key"], n["name"], pre + n["key"] + suffix, tip, n.get("sev"), n.get("dim")))
+    if CAMP and CAMPAIGNS:
+        for c in CAMP.nav_items(CAMPAIGNS):
+            name = c["name"]
+            campaign_links.append(add_link("campaign:" + name, name, cpre + name + ".html", "Campaign: " + c["title"],
+                                           c["sev"], c["dim"], campaign=True))
 
-    def group(h, ns):   # a host's label stays with its sessions when the bar wraps
-        return '<span class="hgrp"><span class="hg">%s</span>%s</span>' % (esc(LOGIN_HOSTS.get(h, h)), "".join(pill(n, h) for n in ns))
+    def menu_group(label, links):
+        return '<div class="ahost" role="group" aria-label="%s"><div class="hg">%s</div>%s</div>' % (
+            esc(label), esc(label), "".join(links))
 
-    parts = []
-    if len(nav) <= CFG["nav_max"]:   # bare pills, a thin line between machines (the machine is in each pill's tooltip)
-        parts = ['<span class="hgrp">%s</span>' % "".join(pill(n, h) for n in groups[h]) for h in order]
-    else:   # many sessions: the bar keeps this one and those that need you; every session is one click away in "All"
-        for h in order:
-            parts += [pill(n, h) for n in groups[h] if n["key"] == cur or (n.get("sev") in ("red", "amber") and not n.get("dim"))]
-        sev = [n.get("sev") for n in nav if not n.get("dim")]
-        counts = "".join('<span class="dot %s"></span>%d' % (c, sev.count(c)) for c in ("red", "amber") if sev.count(c))
-        parts.append('<details class="allsess"><summary title="Every session, by machine">All %d %s</summary><div class="allp">%s</div></details>' % (
-            len(nav), counts, "".join('<div class="ahost">%s</div>' % group(h, groups[h]) for h in order)))
-    if CAMP and CAMPAIGNS:   # calculation campaigns first (few, and reachable on a phone without scrolling the bar)
-        cph = "".join('<a class="np cp%s" href="%s%s.html" title="Campaign: %s"><span class="cdia %s"></span>%s</a>' % (
-            " cur" if cur == "campaign:" + c["name"] else "", cpre, esc(c["name"]), esc(c["title"]),
-            "gray" if c["dim"] else {"red": "red", "amber": "amber"}.get(c["sev"], ""), esc(trunc(c["name"], 24))) for c in CAMP.nav_items(CAMPAIGNS))
-        if parts and parts[0].startswith('<span class="hgrp">'):   # same row-wrapping group as the first machine's sessions
-            parts[0] = parts[0].replace('<span class="hgrp">', '<span class="hgrp">' + cph + '<i class="psep"></i>', 1)
-        else:
-            parts.insert(0, '<span class="hgrp">%s</span>' % cph)
-    newb = ('<button class="pill newb" id="mc-new" type="button" title="Start a new agent session in tmux">+ New session</button>'
-            if LAUNCH.get("hosts") else "")
-    return ('<div class="appbar"><div class="in"><a class="brand" href="%s"><i></i><span>Mission control</span></a><nav class="sw">%s</nav>%s%s</div></div>%s' % (
-        home, "".join(parts) or '<span class="small mut">no agent sessions found</span>', newb,
-        fresh_pill(collected) if collected is not None else "", launch_dialog() if newb else ""))
+    if nav or campaign_links:
+        roster = [menu_group("Campaigns", campaign_links)] if campaign_links else []
+        roster.extend(menu_group(LOGIN_HOSTS.get(host, host), links) for host, links in groups.items())
+        switcher = ('<details class="allsess"><summary title="Switch between sessions and campaigns">'
+                    '%s <span class="nav-total">%d</span><span class="dot menu-alert" role="img" hidden></span></summary>'
+                    '<div class="allp">%s</div></details><div class="shortcuts" hidden></div>') % (
+                        "Sessions" if nav else "Campaigns", len(nav) if nav else len(campaign_links), "".join(roster))
+    else:
+        switcher = '<span class="small mut">no agent sessions found</span>'
+    newb = ('<button class="pill newb" id="mc-new" type="button" aria-label="New session" title="Start a new agent session in tmux">'
+            '+ New<span class="new-tail"> session</span></button>' if LAUNCH.get("hosts") else "")
+    return ('<div class="appbar"><div class="in"><a class="brand" href="%s"><i></i><span>Mission control</span></a>'
+            '<nav class="sw" aria-label="Sessions and campaigns">%s</nav>%s%s</div>'
+            '<nav class="pin-overflow" aria-label="Additional pinned shortcuts" hidden></nav>'
+            '<span class="nav-sr" id="pin-help">Drag to reorder. On a touch screen, drag the grip. '
+            'With a keyboard, use Alt and the left or right arrow.</span><span class="nav-sr" id="pin-status" role="status"></span></div>%s' % (
+                home, switcher, newb, fresh_pill(collected) if collected is not None else "", launch_dialog() if newb else ""))
 
 
 def reds_json():
@@ -4234,8 +4309,9 @@ def write_conv_page(snap, nav):
             '<header><div><h1><a class="hback" href="%s.html" title="Back to the session page">%s</a></h1><p class="sub">%s on %s \u00b7 <span id="n"></span> \u00b7 new messages appear by themselves when opened with mctl</p></div>'
             '<a class="np" href="%s.html">\u2190 Session page</a></header>'
             '<div class="ctl"><input id="q" type="search" placeholder="Search the conversation">%s'
-            '<select id="order"><option value="chat">Chat order</option><option value="new">Newest first</option></select><button id="jump">Latest \u2193</button></div>'
-            '<div id="list" class="chat"></div><div class="composer">%s</div></main>%s<script>%s</script>%s</body></html>') % (
+            '<select id="order"><option value="chat">Chat order</option><option value="new">Newest first</option></select><button id="jump">Latest</button></div>'
+            '<button type="button" class="chat-turn btn2" id="chat-above" hidden></button><div id="list" class="chat"></div>'
+            '<button type="button" class="chat-turn btn2" id="chat-below" hidden></button><div class="composer">%s</div></main>%s<script>%s</script>%s</body></html>') % (
         HEAD_META, esc(gname), CSS, CONV_CSS, esc(gkey), hue(gkey), appbar(nav, gkey, "goals", True, snap.get("collected")), esc(gkey), esc(gname),
         esc((snap["goal"].get("agent_kind") or "agent").capitalize()), esc(LOGIN_HOSTS.get(snap.get("node_name"), snap.get("node_name") or "?")),
         esc(gkey), chips, send_box(snap, compact=True), scripts + PEND_JS + terms_json(dict(snap, key=gkey)), CONV_JS, SEND_JS + REFRESH_JS + TOOLS_JS + TERMS_JS)
@@ -4710,33 +4786,39 @@ def render_overview(ov):
         o.append("</section>")
     else:
         o.append('<div class="quiet"><span class="dot"></span>Nothing needs you right now.</div>')
-    if CAMP and CAMPAIGNS:
-        try:
-            o.append(CAMP.overview_block(CAMPAIGNS, sys.modules[__name__]))
-        except Exception as e:
-            sys.stderr.write("campaign cards: %s\n" % e)
+    sessions = []
     if not goals:
-        o.append('<div class="card"><div class="empty">No Codex or Claude session is running on the hosts mission control can see.</div></div>')
+        sessions.append('<div class="card"><div class="empty">No Codex or Claude session is running on the hosts mission control can see.</div></div>')
     for h in hosts_with:
         hg = [g for g in goals if g["node"] == h]
         nd = (ov.get("nodes") or {}).get(h) or {}
         extra = ""
         if nd.get("ncpu"):
             extra = " \u00b7 load %.0f of %d cores" % ((nd.get("load") or [0])[0], nd["ncpu"])
-        o.append('<div%s><div class="hosth"><b>%s</b>%d session%s%s</div><div class="sgrid">' % (
+        sessions.append('<div%s><div class="hosth"><b>%s</b>%d session%s%s</div><div class="sgrid">' % (
             sec("o", "host:" + h, "All sessions on " + LOGIN_HOSTS.get(h, h)), esc(LOGIN_HOSTS.get(h, h)), len(hg), "" if len(hg) == 1 else "s", esc(extra)))
-        o.extend(session_card(g) for g in hg)
-        o.append("</div></div>")
-    o.append('<div style="height:16px"></div><section class="card"%s>%s</section>' % (sec("o", "resources"), resources_html(ov["resources"], ov["nodes"], ov["compute"], ov["history"])))
+        sessions.extend(session_card(g) for g in hg)
+        sessions.append("</div></div>")
+    if ov["others"]:
+        sessions.append("<details" + sec("o", "others") + "><summary>Other agent logs seen recently (not running now): %d</summary><table><tr><th>Host</th><th>Kind</th><th>Last active</th><th>Calls</th><th>Folder</th></tr>" % len(ov["others"]))
+        for x in ov["others"]:
+            sessions.append("<tr><td>%s</td><td>%s</td><td class=mut>%s</td><td>%s</td><td class='mut small mono'>%s</td></tr>" % (
+                esc(x["host"]), esc(x["kind"]), esc(ago(x["last"])), esc(x["calls"]), esc(trunc(x["cwd"], 60))))
+        sessions.append("</table></details>")
+    compute = ['<section class="card"%s>%s</section>' % (sec("o", "resources"), resources_html(ov["resources"], ov["nodes"], ov["compute"], ov["history"]))]
     comp = [f for f in ov["flags"] if f["area"] in ("compute", "connection") and not f.get("needs_you")]
     if comp:
-        o.append('<section class="card"%s><h2>Watchdog</h2>%s</section>' % (sec("o", "watchdog"), "".join(flag_html(f, bar=False) for f in comp)))
-    if ov["others"]:
-        o.append("<details" + sec("o", "others") + "><summary>Other agent logs seen recently (not running now): %d</summary><table><tr><th>Host</th><th>Kind</th><th>Last active</th><th>Calls</th><th>Folder</th></tr>" % len(ov["others"]))
-        for x in ov["others"]:
-            o.append("<tr><td>%s</td><td>%s</td><td class=mut>%s</td><td>%s</td><td class='mut small mono'>%s</td></tr>" % (
-                esc(x["host"]), esc(x["kind"]), esc(ago(x["last"])), esc(x["calls"]), esc(trunc(x["cwd"], 60))))
-        o.append("</table></details>")
+        compute.append('<section class="card"%s><h2>Watchdog</h2>%s</section>' % (sec("o", "watchdog"), "".join(flag_html(f, bar=False) for f in comp)))
+    tabs = [("sessions", "Sessions", len(goals), "".join(sessions)),
+            ("compute", "Compute", None, "".join(compute))]
+    if CAMP and CAMPAIGNS:
+        try:
+            cards = CAMP.overview_block(CAMPAIGNS, sys.modules[__name__])
+            if cards:
+                tabs.append(("campaigns", "Campaigns", len(CAMPAIGNS), cards))
+        except Exception as e:
+            sys.stderr.write("campaign cards: %s\n" % e)
+    o.append(page_tabs("Dashboard sections", tabs))
     hs = " \u00b7 ".join('%s <span style="color:var(--%s)">%s</span>' % (esc(h["name"]), "grn" if h["ok"] else "red", "ok" if h["ok"] else "down") for h in ov["hosts"])
     o.append('<footer><div>%s</div><div>Collected %s, every %d min. Sessions are found by themselves (tmux or not) on the watched nodes, the login nodes and this PC.</div>'
              '<div>Mission control types into a session only when you press a button%s. Press a block\u2019s \u00d7 to hide it here; <span class="mono">mctl hide NAME</span> hides it everywhere.%s</div></footer></main>%s</body></html>' % (
@@ -4808,20 +4890,55 @@ CSS = """
 --redbg:#3a1a2a;--ambbg:#33291c;--grnbg:#1b2c22;--blubg:#16263f;--purbg:#271f4f;--tealbg:#0f2e31;
 --c-you:#2d6ae0;--t-agent:#27174f;--t-you:#18233a;--t-sub:#0b3836;--c-task:#35b09f;--t-task:#11303a;--t-event:#2d2a2c;--t-review:#1c202b;
 --chatbg:#0a0c11;--hu0:#b197fc;--hu1:#74b0ff;--hu2:#3bd9f0;--hu3:#38d9a9;--hu4:#a9e34b;--hu5:#ffd43b;--hu6:#ff9f5a;--hu7:#f783c4}}
+.ctabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:2px 0 14px;overflow-x:auto;scrollbar-width:none;position:sticky;top:var(--abh,48px);z-index:10;
+background:var(--bg)}.ctabs::-webkit-scrollbar{display:none}
+.ctabs a{padding:9px 14px 8px;font-size:14px;color:var(--mut);text-decoration:none;border-bottom:2px solid transparent;white-space:nowrap}
+.ctabs a:hover{color:var(--fg)}.ctabs a.on{color:var(--fg);border-bottom-color:var(--teal);font-weight:600}.tn2{font-size:11.5px;color:var(--faint);font-weight:500}
+.ctabs a:focus-visible{outline:2px solid var(--teal);outline-offset:-3px}
+@media (max-width:640px){.ctabs a{padding:9px 10px 8px}}
+html:has(.ctabs){scroll-padding-top:calc(var(--abh,48px) + 48px)}
 *{box-sizing:border-box}html{scroll-padding-top:110px}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 "Segoe UI",-apple-system,Roboto,Helvetica,Arial,sans-serif}
 a{color:var(--blu)}main{max-width:1120px;margin:0 auto;padding:18px 18px 48px}h1{font-size:22px;font-weight:650;margin:0;word-break:break-word}h2{font-size:15px;font-weight:650;margin:0 0 10px}
 .sub{color:var(--mut);font-size:13px;margin:3px 0 0}header{display:flex;justify-content:space-between;gap:14px;align-items:flex-start;margin:6px 0 16px}
 .appbar{position:sticky;top:0;z-index:20;background:var(--card);border-bottom:1px solid var(--line);box-shadow:var(--shadow)}
 .appbar .in{max-width:1120px;margin:0 auto;padding:0 18px;height:48px;display:flex;align-items:center;gap:14px}
 .brand{font-weight:700;font-size:14px;color:var(--fg);text-decoration:none;white-space:nowrap;display:flex;align-items:center;gap:7px}.brand span{display:inline}.brand i{width:10px;height:10px;border-radius:3px;background:var(--pur);display:inline-block;transform:rotate(45deg)}
-.sw{flex:1;min-width:0;display:flex;align-items:center;gap:6px;overflow-x:auto;white-space:nowrap;scrollbar-width:thin;padding:6px 0}
+.sw{flex:1;min-width:0;display:flex;align-items:center;gap:10px;white-space:nowrap}
+.sw [hidden]{display:none!important}
+.shortcuts{display:flex;flex:1;min-width:0;align-items:center;gap:6px;overflow:hidden}
+.shortcuts .np,.pin-overflow .np{flex:none;min-width:0;max-width:min(100%,220px)}
+.pin-overflow:not([hidden]){display:flex;flex-wrap:wrap;gap:6px;max-width:1120px;max-height:36vh;overflow-y:auto;overscroll-behavior:contain;margin:auto;padding:0 18px 7px}
+@media (max-width:640px){.pin-overflow:not([hidden]){padding:0 10px 6px}}
+.shortcuts .nav-name,.pin-overflow .nav-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hg{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint);margin:0 2px 0 8px}.hg:first-child{margin-left:0}
 .np{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;padding:4px 10px;border-radius:99px;text-decoration:none;color:var(--fg);background:var(--bg);border:1px solid var(--line)}
 .np:hover{border-color:var(--blu)}.np.cur{background:var(--blubg);border-color:var(--blu);color:var(--blu);font-weight:600}.np.dim{opacity:.6}
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none;background:var(--grn)}.dot.amber{background:var(--amb)}.dot.red{background:var(--red)}.dot.gray{background:var(--faint)}
-.hgrp{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}.hgrp+.hgrp{margin-left:4px;padding-left:10px;border-left:1px solid var(--line)}
-details.allsess{background:var(--card);border:0;box-shadow:-10px 0 8px -2px var(--card);border-radius:0;padding:0 0 0 4px;margin:0;flex:none;position:sticky;right:0}.hgrp+.allsess{margin-left:4px}details.allsess>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:500;padding:4px 10px;border-radius:99px;border:1px dashed var(--line);color:var(--mut)}details.allsess>summary::-webkit-details-marker{display:none}details.allsess>summary:hover{border-color:var(--blu)}details.allsess[open]>summary{border-style:solid;color:var(--fg)}
-.allp{position:fixed;top:calc(var(--abh,48px) + 4px);left:12px;right:12px;max-width:760px;margin:0 auto;max-height:70vh;overflow:auto;z-index:30;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:6px 14px;white-space:normal}.ahost{padding:9px 0}.ahost+.ahost{border-top:1px solid var(--line)}.ahost .hgrp{display:flex}.ahost .hg{flex:1 1 100%;margin:0 0 2px}
+details.allsess{flex:none;position:relative;margin:0;padding:0;border:0;background:none;box-shadow:none}
+.allsess>summary{position:relative;display:flex;align-items:center;gap:6px;min-height:32px;padding:4px 8px;list-style:none;cursor:pointer;color:var(--fg);font-weight:600;font-size:13px;border-radius:7px}
+.allsess>summary::-webkit-details-marker{display:none}.allsess>summary:after{content:"";width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);margin:-3px 2px 0}
+.allsess[open]>summary:after{transform:rotate(225deg);margin-top:3px}.allsess[open]>summary,.allsess>summary:hover{background:var(--bar)}
+.menu-alert{position:absolute;right:1px;top:3px;width:6px;height:6px}
+.shortcuts .np:focus-visible,.pin-overflow .np:focus-visible{outline:2px solid var(--blu);outline-offset:-2px}
+.nav-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.pin-link{user-select:none;-webkit-user-select:none}
+.pin-grip{flex:none;align-self:stretch;width:15px;margin:-3px -6px -3px -2px;cursor:grab;touch-action:none;
+background:none}
+.pin-grip:after{content:"";display:block;width:8px;height:12px;position:relative;top:50%;margin:auto;transform:translateY(-50%);
+background:radial-gradient(circle,var(--mut) 1px,transparent 1.5px) 0 0/4px 4px}
+@media(pointer:coarse){.pin-grip{width:26px}}
+.pin-moving{opacity:.45}.pin-link.drop-before{box-shadow:inset 3px 0 var(--teal)}.pin-link.drop-after{box-shadow:inset -3px 0 var(--teal)}
+.np.pin-ghost{position:fixed;top:0;left:0;z-index:1000;pointer-events:none;background:var(--card);border-color:var(--teal);box-shadow:var(--shadow);white-space:nowrap}
+.pin-ghost .nav-name{overflow:hidden;text-overflow:ellipsis}
+.nav-total{color:var(--mut);font-size:12px;font-variant-numeric:tabular-nums}
+.allp{position:absolute;top:calc(100% + 7px);left:0;width:min(320px,calc(100vw - 24px));max-height:min(65vh,460px);overflow:auto;overscroll-behavior:contain;
+z-index:30;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.2);padding:4px 6px;white-space:normal}
+.ahost{padding:4px 0}.ahost+.ahost{border-top:1px solid var(--line)}.ahost .hg{margin:3px 8px 4px}
+.nav-entry{display:flex;align-items:center;gap:4px}.nav-entry .np{flex:1;min-width:0}
+.nav-pin{flex:none;min-width:46px;min-height:30px;padding:3px 7px;border:1px solid var(--line);border-radius:7px;background:none;color:var(--mut);font:inherit;font-size:12px;cursor:pointer}
+.nav-pin:hover,.nav-pin:focus-visible{color:var(--fg);border-color:var(--teal)}.nav-pin[aria-pressed=true]{background:var(--tealbg);color:var(--teal)}
+.allp .np{display:flex;gap:9px;border:0;border-radius:6px;background:transparent;color:var(--fg);padding:6px 9px;overflow-wrap:anywhere}
+.allp .np.cur{background:var(--bar);color:var(--fg)}.allp .np:hover,.allp .np:focus-visible{background:var(--bar)}
 .dot.pulse{box-shadow:0 0 0 0 currentColor;animation:pl 2s infinite}@keyframes pl{0%{box-shadow:0 0 0 0 rgba(120,180,90,.5)}70%{box-shadow:0 0 0 6px rgba(120,180,90,0)}100%{box-shadow:0 0 0 0 rgba(120,180,90,0)}}
 .pill{display:inline-block;font-size:12px;padding:3px 10px;border-radius:99px;white-space:nowrap}.ok{background:var(--grnbg);color:var(--grn)}.warn{background:var(--ambbg);color:var(--amb)}.bad{background:var(--redbg);color:var(--red)}.neu{background:var(--bar);color:var(--mut)}.you{background:var(--blubg);color:var(--blu)}.dec{background:var(--purbg);color:var(--pur)}.tl2{background:var(--tealbg);color:var(--teal)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}.hc{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:3px 10px;border-radius:99px;background:var(--card);border:1px solid var(--line);white-space:nowrap}
@@ -4903,7 +5020,7 @@ header{flex-direction:column}.chips{justify-content:flex-start}.ctl{flex-wrap:no
 .scard .words{font-size:13px;margin:8px 0;padding:8px 10px;background:var(--t-agent);border-left:3px solid var(--c-agent);border-radius:8px}.scard .words .wt{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .scard .meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--mut)}.scard .meta b{color:var(--fg);font-weight:600}
 .hosth{display:flex;align-items:baseline;gap:8px;margin:18px 0 8px;font-size:13px;color:var(--mut)}.hosth b{color:var(--fg);font-size:14px}
-.sgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px}
+.sgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:12px}
 .objective{font-size:13px;color:var(--mut);margin:6px 0 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:820px;cursor:pointer}
 .objective.open{display:block;-webkit-line-clamp:unset;white-space:pre-wrap;overflow:auto;max-height:60vh;color:var(--fg)}
 .xp{cursor:pointer}.xp .xf{display:none}.xp.open .xs{display:none}.xp.open .xf{display:inline;word-break:break-all}
@@ -4998,10 +5115,14 @@ border:1px solid var(--line,#2a3142);border-radius:8px;padding:4px 8px;font:inhe
 .cform input[name=val]{width:110px}.cform input.wide{flex:1 1 240px}.clist{margin:6px 0 0 18px;padding:0}.clist li{margin:3px 0}
 .clist .cacts{display:inline-flex;margin:0 0 0 6px}.tscroll{overflow-x:auto}.clog{margin-top:8px}
 .bell{cursor:pointer;font:inherit;font-size:12px;border:1px solid var(--line);background:none;color:var(--mut)}.bell.on{color:var(--grn);border-color:var(--grn)}
-/* every session tab stays visible: the bar wraps onto a second row when they don't fit (phones scroll instead) */
-.appbar .in{height:auto;min-height:48px}.sw{flex-wrap:wrap;overflow-x:visible;row-gap:6px}
-@media (max-width:640px){.appbar .in{flex-wrap:wrap;column-gap:10px;padding-top:6px}.appbar .brand span{display:inline}
-.appbar button.fresh{margin-left:auto}.sw{order:3;flex:1 1 100%;flex-wrap:nowrap;overflow-x:auto;padding:4px 0 8px}}
+.appbar button.fresh{max-width:15rem}.appbar .ft{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:640px){
+ .appbar .in{height:auto;display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:2px 8px;padding:5px 10px 4px}
+ .appbar .brand{grid-area:1/1;min-width:0}.appbar .brand span{display:inline;overflow:hidden;text-overflow:ellipsis}.brand i{flex:none}
+ .appbar .newb{grid-area:1/2}.appbar .in>.pill:not(.newb){grid-area:1/3}.appbar button.fresh{max-width:36vw}
+ .sw{grid-column:1/-1;grid-row:2}.allp .np{padding:8px 9px}
+}
+@media (max-width:420px){.newb .new-tail,.fresh-prefix{display:none}}
 body.convpage{--bg:var(--chatbg)}.card[data-sec$=":latest"]{background:var(--chatbg)}
 .bub .mb,.msg .mb{line-height:1.6}.bub{border-color:color-mix(in srgb,var(--c) 38%,transparent)}.r-user .bub{border-color:transparent}.bub .who{color:color-mix(in srgb,var(--c) 78%,var(--fg))}
 .av{background:color-mix(in srgb,var(--c) 26%,var(--card));color:color-mix(in srgb,var(--c) 70%,var(--fg));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--c) 45%,transparent)}
@@ -5230,7 +5351,16 @@ function tick(){[].forEach.call(document.querySelectorAll('.fresh'),function(el)
  else if(age<3600){cls='warn';txt='Data '+fmt(age).replace(' ago',' old');tip='No new data since '+when+'. The collector may be stopped or busy: run mctl on the collecting machine.';}
  else{cls='bad';txt='Stale: last data '+fmt(age);tip='No new data since '+when+'. The collector looks stopped: open Ubuntu on the PC that collects (it restarts itself) or run mctl.';}
  el.className='pill fresh '+cls+(el.classList.contains('spin')?' spin':'');
- if(!(+el.getAttribute('data-hold')>Date.now())){(el.querySelector('.ft')||el).textContent=txt;if(!el.classList.contains('spin'))el.title=tip;}});}
+ if(!(+el.getAttribute('data-hold')>Date.now())){
+  var field=el.querySelector('.ft');
+  field.textContent=txt;
+  if(cls==='ok'){
+   var prefix=document.createElement('span');prefix.className='fresh-prefix';prefix.textContent='Updated ';
+   field.replaceChildren(prefix,fmt(age));
+  }
+  el.setAttribute('aria-label','Refresh dashboard. '+txt);
+  if(!el.classList.contains('spin'))el.title=tip;
+ }});}
 window.mcFreshTick=tick;tick();setInterval(tick,15000);
 })();
 </script>"""
@@ -5248,26 +5378,311 @@ REFRESH_JS = r"""<script>
 // this page was rewritten and, if so, swaps the new content in place (scroll, open blocks and what you are typing
 // stay). Opened as a plain file: reloads every 2 min while visible. The refresh button asks for fresh data now.
 function xk(e){return 'mcx:'+location.pathname+':'+e.id;}
+var nav=document.querySelector('.appbar .sw'),overflow=document.querySelector('.pin-overflow'),shortcuts=[];
+var pinPrefix='mc.nav.pin:',unsaved=new Map(),orderKey='mc.nav.order',unsavedOrder=null;
+var drag=null,skipPinClick=false;
+function pinnedAt(key){
+ if(unsaved.has(key))return unsaved.get(key);
+ try{var t=Number(localStorage.getItem(pinPrefix+key));return Number.isFinite(t)&&t>0?t:0;}catch(_){return 0;}
+}
+// An order entry includes the original pin timestamp. A newly re-pinned shortcut therefore goes to the end.
+function orderedPins(){
+ var remaining=new Map(),saved=unsavedOrder;
+ function include(key){var time=pinnedAt(key);if(time)remaining.set(key,time);}
+ if(nav)nav.querySelectorAll('.nav-entry a').forEach(function(link){include(link.dataset.navKey);});
+ unsaved.forEach(function(t,key){include(key);});
+ try{
+  for(var i=0;i<localStorage.length;i++){
+   var storageKey=localStorage.key(i);
+   if(storageKey&&storageKey.startsWith(pinPrefix))include(storageKey.slice(pinPrefix.length));
+  }
+  if(saved===null)saved=JSON.parse(localStorage.getItem(orderKey)||'[]');
+ }catch(_){}
+ var ordered=[];
+ if(Array.isArray(saved))saved.forEach(function(entry){
+  if(Array.isArray(entry)&&remaining.has(entry[0])&&remaining.get(entry[0])===entry[1]){
+   ordered.push(entry);remaining.delete(entry[0]);
+  }
+ });
+ return ordered.concat(Array.from(remaining).sort(function(a,b){return a[1]-b[1]||a[0].localeCompare(b[0]);}));
+}
+function syncPins(){
+ cancelPinDrag();
+ var positions=new Map(orderedPins().map(function(pin,i){return [pin[0],i];}));
+ shortcuts=[];
+ if(nav)nav.querySelectorAll('.nav-entry a').forEach(function(source){
+  var key=source.dataset.navKey,pinned=positions.has(key),button=source.nextElementSibling;
+  button.hidden=false;button.setAttribute('aria-pressed',String(pinned));button.textContent=pinned?'Pinned':'Pin';
+  button.title=(pinned?'Unpin ':'Pin ')+source.querySelector('.nav-name').textContent;
+  if(!pinned&&!source.hasAttribute('data-auto-rank'))return;
+  var rank=pinned?-1:source.classList.contains('cur')?-2:Number(source.dataset.autoRank);
+  var link=source.cloneNode(true);
+  if(pinned){
+   link.classList.add('pin-link');link.draggable=false;
+   link.setAttribute('aria-describedby','pin-help');link.setAttribute('aria-keyshortcuts','Alt+ArrowLeft Alt+ArrowRight');
+   link.title+=' · Drag to reorder (Alt+Left/Right)';
+   var grip=document.createElement('span');grip.className='pin-grip';grip.setAttribute('aria-hidden','true');link.appendChild(grip);
+  }
+  shortcuts.push({link:link,rank:rank,pinned:pinned,position:positions.get(key)||0});
+ });
+ shortcuts.sort(function(a,b){return a.rank-b.rank||a.position-b.position;});
+ fitShortcuts();
+}
+function movePin(key,targetKey,after){
+ if(key===targetKey)return;
+ var all=orderedPins(),shown=new Set(shortcuts.filter(function(item){return item.pinned;}).map(function(item){return item.link.dataset.navKey;}));
+ var visible=all.filter(function(entry){return shown.has(entry[0]);});
+ var from=visible.findIndex(function(entry){return entry[0]===key;});
+ var to=visible.findIndex(function(entry){return entry[0]===targetKey;});
+ if(from<0||to<0)return;
+ to+=after?1:0;if(to>from)to--;
+ if(to===from)return;
+ visible.splice(to,0,visible.splice(from,1)[0]);
+ // Keep temporarily absent sessions in their existing slots.
+ var i=0,order=all.map(function(entry){return shown.has(entry[0])?visible[i++]:entry;});
+ try{localStorage.setItem(orderKey,JSON.stringify(order));unsavedOrder=null;}catch(_){unsavedOrder=order;}
+ syncPins();
+ var moved=shortcuts.find(function(item){return item.link.dataset.navKey===key;});
+ if(moved){
+  focusNavControl(moved.link);
+  document.getElementById('pin-status').textContent=moved.link.querySelector('.nav-name').textContent+
+   ', pin '+(to+1)+' of '+visible.length;
+ }
+}
+function focusNavControl(control){
+ control.focus({preventScroll:true});
+ var panel=control.closest('.allp,.pin-overflow');if(!panel)return;
+ var bounds=panel.getBoundingClientRect(),row=control.getBoundingClientRect();
+ if(row.bottom>bounds.bottom)panel.scrollTop+=row.bottom-bounds.bottom;
+ else if(row.top<bounds.top)panel.scrollTop+=row.top-bounds.top;
+}
+function fitShortcuts(){
+ if(!nav||!overflow)return;
+ cancelPinDrag();
+ var strip=nav.querySelector('.shortcuts'),summary=nav.querySelector('.allsess summary');
+ var focused=document.activeElement,focusKey=focused.matches('.shortcuts a,.pin-overflow a')&&focused.dataset.navKey;
+ var scroll=overflow.scrollTop;
+ overflow.replaceChildren();overflow.hidden=true;
+ if(!strip)return;
+ strip.hidden=false;strip.replaceChildren();
+ var fragment=document.createDocumentFragment();
+ shortcuts.forEach(function(item){item.link.hidden=false;fragment.appendChild(item.link);});
+ strip.appendChild(fragment);
+ var room=strip.clientWidth,gap=parseFloat(getComputedStyle(strip).columnGap)||0;
+ var widths=shortcuts.map(function(item){return item.link.getBoundingClientRect().width;});
+ var severity='',used=0,wrapped=false;
+ shortcuts.forEach(function(item,i){
+  var link=item.link,width=widths[i]+(used?gap:0);
+  if(!wrapped&&room>=48&&used+width<=room+0.5){used+=width;return;}
+  if(item.pinned){overflow.appendChild(link);wrapped=true;return;}
+  link.hidden=true;
+  if(link.querySelector('.red'))severity='red';
+  else if(!severity&&link.querySelector('.amber'))severity='amber';
+ });
+ overflow.hidden=!wrapped;overflow.scrollTop=scroll;
+ var alert=summary.querySelector('.menu-alert');
+ alert.hidden=!severity;alert.className='dot menu-alert '+severity;
+ if(severity)alert.setAttribute('aria-label',severity+' status in the list');
+ if(focusKey){
+  var item=shortcuts.find(function(x){return x.link.dataset.navKey===focusKey&&!x.link.hidden;});
+  focusNavControl(item?item.link:summary);
+ }
+ abh();
+}
+function cancelPinDrag(){
+ if(!drag)return;
+ var d=drag;drag=null;
+ cancelAnimationFrame(d.frame);
+ if(d.ghost){skipPinClick=true;d.ghost.remove();d.link.classList.remove('pin-moving');}
+ if(d.target)d.target.classList.remove('drop-before','drop-after');
+ if(d.link.hasPointerCapture(d.id))d.link.releasePointerCapture(d.id);
+}
+function markPinTarget(){
+ var d=drag;
+ if(d.target)d.target.classList.remove('drop-before','drop-after');
+ d.target=null;
+ var hit=document.elementFromPoint(d.x,d.y);
+ var target=hit&&hit.closest('.pin-link');
+ // The gaps and unused end of a wrapped row are also valid drop positions.
+ var shelf=hit&&hit.closest('.shortcuts,.pin-overflow');
+ if(!target&&shelf&&!hit.closest('a')){
+  var nearestRow=Infinity,nearestColumn=Infinity;
+  shelf.querySelectorAll('.pin-link:not([hidden])').forEach(function(link){
+   var r=link.getBoundingClientRect();
+   var row=Math.max(0,r.top-d.y,d.y-r.bottom),column=Math.max(0,r.left-d.x,d.x-r.right);
+   if(row<nearestRow||(row===nearestRow&&column<nearestColumn)){
+    nearestRow=row;nearestColumn=column;target=link;
+   }
+  });
+ }
+ if(!target||target===d.link)return;
+ var bounds=target.getBoundingClientRect(),delta=d.x-bounds.left-bounds.width/2;
+ d.after=Math.abs(delta)<=3?!!(d.link.compareDocumentPosition(target)&Node.DOCUMENT_POSITION_FOLLOWING):delta>0;
+ d.target=target;target.classList.add(d.after?'drop-after':'drop-before');
+}
+function scrollPinShelf(){
+ var d=drag;if(!d||!d.ghost)return;
+ var bounds=overflow.getBoundingClientRect();
+ if(!overflow.hidden&&overflow.scrollHeight>overflow.clientHeight&&d.x>=bounds.left&&d.x<=bounds.right&&d.y>=bounds.top&&d.y<=bounds.bottom){
+  var step=d.y<bounds.top+24?-8:d.y>bounds.bottom-24?8:0;
+  if(step){var old=overflow.scrollTop;overflow.scrollTop+=step;if(old!==overflow.scrollTop)markPinTarget();}
+ }
+ d.frame=requestAnimationFrame(scrollPinShelf);
+}
+document.addEventListener('pointerdown',function(e){
+ if(!e.isPrimary||e.button!==0||(drag&&drag.id!==e.pointerId))return;
+ cancelPinDrag();skipPinClick=false;
+ var link=e.target.closest('.pin-link');
+ if(!link||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey||(e.pointerType==='touch'&&!e.target.closest('.pin-grip')))return;
+ drag={id:e.pointerId,link:link,startX:e.clientX,startY:e.clientY};
+ link.setPointerCapture(e.pointerId);
+});
+document.addEventListener('pointermove',function(e){
+ var d=drag;if(!d||e.pointerId!==d.id)return;
+ if(!(e.buttons&1)){cancelPinDrag();return;}
+ d.x=e.clientX;d.y=e.clientY;
+ if(!d.ghost){
+  if(Math.hypot(d.x-d.startX,d.y-d.startY)<5)return;
+  d.ghost=d.link.cloneNode(true);d.ghost.className='np pin-ghost';d.ghost.removeAttribute('href');d.ghost.setAttribute('aria-hidden','true');
+  var rect=d.link.getBoundingClientRect();d.width=rect.width;d.height=rect.height;
+  d.ghost.style.width=d.width+'px';document.body.appendChild(d.ghost);
+  d.link.classList.add('pin-moving');d.frame=requestAnimationFrame(scrollPinShelf);
+ }
+ var left=Math.max(0,Math.min(d.x+10,document.documentElement.clientWidth-d.width));
+ var top=Math.max(0,Math.min(d.y+12,window.innerHeight-d.height));
+ d.ghost.style.transform='translate('+left+'px,'+top+'px)';
+ markPinTarget();
+});
+document.addEventListener('pointerup',function(e){
+ var d=drag;if(!d||d.id!==e.pointerId)return;
+ if(d.ghost){d.x=e.clientX;d.y=e.clientY;markPinTarget();}
+ var target=d.target,after=d.after;
+ cancelPinDrag();
+ if(target)movePin(d.link.dataset.navKey,target.dataset.navKey,after);
+});
+document.addEventListener('pointercancel',function(e){if(drag&&drag.id===e.pointerId)cancelPinDrag();});
+document.addEventListener('lostpointercapture',function(e){if(drag&&e.pointerId===drag.id&&e.target===drag.link)cancelPinDrag();});
+window.addEventListener('blur',cancelPinDrag);
+document.addEventListener('click',function(e){
+ if(skipPinClick&&e.detail){skipPinClick=false;e.preventDefault();e.stopImmediatePropagation();}
+},true);
+document.addEventListener('keydown',function(e){
+ if(e.key==='Escape'&&drag){cancelPinDrag();e.preventDefault();return;}
+ var link=e.target.closest('.pin-link');
+ if(!link||!e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||(e.key!=='ArrowLeft'&&e.key!=='ArrowRight'))return;
+ e.preventDefault();
+ var pins=shortcuts.filter(function(item){return item.pinned;});
+ var i=pins.findIndex(function(item){return item.link===link;}),step=e.key==='ArrowLeft'?-1:1;
+ if(pins[i+step])movePin(link.dataset.navKey,pins[i+step].link.dataset.navKey,step>0);
+});
+document.addEventListener('click',function(e){
+ var button=e.target.closest('.nav-pin');if(!button)return;
+ var key=button.previousElementSibling.dataset.navKey,time=pinnedAt(key)?0:Date.now();
+ try{
+  if(time)localStorage.setItem(pinPrefix+key,String(time));else localStorage.removeItem(pinPrefix+key);
+  unsaved.delete(key);
+ }catch(_){unsaved.set(key,time);}
+ syncPins();
+});
+window.addEventListener('storage',function(e){
+ if(e.key!==null&&e.key!==orderKey&&!e.key.startsWith(pinPrefix))return;
+ if(e.key===null){unsaved.clear();unsavedOrder=null;}
+ else if(e.key===orderKey)unsavedOrder=null;
+ else unsaved.delete(e.key.slice(pinPrefix.length));
+ syncPins();
+});
+function replaceNav(source){
+ if(!nav||!source)return;
+ var menu=nav.querySelector('.allsess'),open=menu&&menu.open,focused=document.activeElement;
+ var scroll=open?menu.querySelector('.allp').scrollTop:0;
+ var hadFocus=nav.contains(focused)||overflow.contains(focused),inMenu=menu&&menu.contains(focused);
+ var wasPin=focused.matches('.nav-pin'),key=(wasPin?focused.previousElementSibling:focused).dataset.navKey;
+ nav.innerHTML=source.innerHTML;
+ menu=nav.querySelector('.allsess');
+ if(menu&&open)menu.open=true;
+ syncPins();
+ if(menu&&open)menu.querySelector('.allp').scrollTop=scroll;
+ if(!hadFocus)return;
+ if(!menu){document.querySelector('.appbar .brand').focus({preventScroll:true});return;}
+ var links=inMenu?Array.from(menu.querySelectorAll('a')):shortcuts.map(function(x){return x.link;});
+ var target=links.find(function(link){return !link.hidden&&link.dataset.navKey===key;});
+ if(wasPin&&target)target=target.nextElementSibling;
+ focusNavControl(target||menu.querySelector('summary'));
+}
 document.addEventListener('click',function(e){var a=document.querySelector('details.allsess[open]');if(a&&!a.contains(e.target))a.open=false;});
+document.addEventListener('keydown',function(e){
+ if(e.key!=='Escape')return;
+ var menu=document.querySelector('details.allsess[open]');if(menu){menu.open=false;menu.querySelector('summary').focus();}
+});
 function abh(){var a=document.querySelector('.appbar');if(a)document.documentElement.style.setProperty('--abh',a.offsetHeight+'px');}
-abh();window.addEventListener('resize',abh);
+syncPins();abh();
+if(nav&&window.ResizeObserver){
+ new ResizeObserver(fitShortcuts).observe(nav);
+ new ResizeObserver(abh).observe(nav.closest('.appbar'));
+}
+window.addEventListener('resize',function(){abh();fitShortcuts();});
+function showTab(nav,active){
+ nav.querySelectorAll('[role="tab"]').forEach(function(link){
+  var selected=link===active;
+  link.setAttribute('aria-selected',String(selected));
+  link.classList.toggle('on',selected);link.tabIndex=selected?0:-1;
+  document.getElementById(link.getAttribute('aria-controls')).hidden=!selected;
+ });
+}
+function restoreTab(reveal){
+ var nav=document.querySelector('.ctabs');if(!nav)return;
+ var target=document.getElementById(location.hash.slice(1)),panel=target&&target.closest('[data-tab]');
+ var active=panel&&document.getElementById(panel.getAttribute('aria-labelledby'));
+ showTab(nav,active||nav.firstElementChild);
+ if(reveal&&target&&panel&&target!==panel){
+  for(var el=target;el&&el!==panel;el=el.parentElement){if(el.tagName==='DETAILS')el.open=true;}
+  target.scrollIntoView({block:'start'});
+ }
+}
+function selectTab(link){
+ var nav=link.parentElement;
+ showTab(nav,link);
+ if(location.hash!==link.hash){
+  try{history.pushState(null,'',link.hash);}catch(_){location.hash=link.hash;}
+ }
+ // When switching from deep in a panel, show the beginning of the next one below the sticky tabs.
+ var panel=document.getElementById(link.getAttribute('aria-controls'));
+ var delta=panel.getBoundingClientRect().top-nav.getBoundingClientRect().bottom;
+ if(delta<0)window.scrollBy(0,delta-12);
+}
+document.addEventListener('click',function(ev){
+ var link=ev.target.closest('.ctabs [role="tab"]');
+ if(!link||ev.defaultPrevented||ev.button!==0||ev.ctrlKey||ev.metaKey||ev.shiftKey||ev.altKey)return;
+ ev.preventDefault();selectTab(link);
+});
+document.addEventListener('keydown',function(ev){
+ var link=ev.target.closest('.ctabs [role="tab"]');if(!link)return;
+ var tabs=Array.from(link.parentElement.children),i=tabs.indexOf(link);
+ if(ev.key==='ArrowLeft')i=(i+tabs.length-1)%tabs.length;
+ else if(ev.key==='ArrowRight')i=(i+1)%tabs.length;
+ else if(ev.key==='Home')i=0;
+ else if(ev.key==='End')i=tabs.length-1;
+ else if(ev.key!==' ')return;
+ ev.preventDefault();tabs[i].focus();selectTab(tabs[i]);
+});
+window.addEventListener('hashchange',function(){restoreTab(true);});
+restoreTab(true);
 function applyX(){[].forEach.call(document.querySelectorAll('[data-x]'),function(e){try{if(sessionStorage.getItem(xk(e))==='1')e.classList.add('open');}catch(_){}});}
 document.addEventListener('click',function(ev){var e=ev.target.closest&&ev.target.closest('[data-x]');if(!e||String(window.getSelection()).length)return;
  e.classList.toggle('open');try{sessionStorage.setItem(xk(e),e.classList.contains('open')?'1':'0');}catch(_){}});
 applyX();
 var S=window.MC_SEND||null,served=!!(S&&/^https?:/.test(location.protocol)),mt=(S&&S.mtime)||0,conv=document.body.classList.contains('convpage'),
  build=(document.querySelector('meta[name=mc-build]')||{}).content,loaded=Date.now(),inflight=null,btn=document.getElementById('mc-refresh');
-function blocked(){var a=document.activeElement;return !!window.MC_BUSY||String(window.getSelection()).length>0||!!(a&&a.tagName==='SELECT');}
-function hasText(){return [].some.call(document.querySelectorAll('textarea,input[type=search]'),function(t){return t.value.trim();});}
-function atBottom(){return window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-240;}
+function blocked(){var a=document.activeElement;return !!drag||!!window.MC_BUSY||String(window.getSelection()).length>0||!!(a&&a.tagName==='SELECT');}
+function hasText(){return [].some.call(document.querySelectorAll('textarea,input[type=search],input[data-draft]'),function(t){return t.value.trim();});}
 function spin(on,msg){if(!btn)return;btn.classList.toggle('spin',!!on);if(msg)say(msg,on?0:4000);else if(!on){btn.removeAttribute('data-hold');if(window.mcFreshTick)window.mcFreshTick();}}
-function say(t,ms){var f=btn&&btn.querySelector('.ft');if(!f)return;f.textContent=t;btn.setAttribute('data-hold',ms?Date.now()+ms:9e15);
+function say(t,ms){var f=btn&&btn.querySelector('.ft');if(!f)return;f.textContent=t;btn.setAttribute('aria-label','Refresh dashboard. '+t);btn.setAttribute('data-hold',ms?Date.now()+ms:9e15);
  if(ms)setTimeout(function(){btn.removeAttribute('data-hold');if(window.mcFreshTick)window.mcFreshTick();},ms+50);}
 function stamp(){return fetch('/api/stamp?p='+encodeURIComponent(location.pathname),{cache:'no-store'}).then(function(r){return r.json();});}
 function swap(h){
  var d=new DOMParser().parseFromString(h,'text/html'),nb=(d.querySelector('meta[name=mc-build]')||{}).content;
  if(nb&&build&&nb!==build){if(blocked()||hasText())return false;location.reload();return true;}   // the page code itself changed
- var na=d.querySelector('.appbar nav'),oa=document.querySelector('.appbar nav');if(na&&oa){var op=!!oa.querySelector('details.allsess[open]');oa.innerHTML=na.innerHTML;var nd=op&&oa.querySelector('details.allsess');if(nd)nd.open=true;}
+ replaceNav(d.querySelector('.appbar .sw'));
  var nf=d.querySelector('.fresh'),of=document.querySelector('.fresh');if(nf&&of)of.setAttribute('data-collected',nf.getAttribute('data-collected'));
  document.title=d.title;if(window.mcFreshTick)window.mcFreshTick();abh();
  if(conv){if(window.mcConvPoll)window.mcConvPoll();return true;}
@@ -5277,9 +5692,12 @@ function swap(h){
  [].forEach.call(om.querySelectorAll('details'),function(x,i){open[x.getAttribute('data-sec')||('#'+i)]=x.open;});
  nm=document.importNode(nm,true);
  [].forEach.call(nm.querySelectorAll('details'),function(x,i){var k=x.getAttribute('data-sec')||('#'+i);if(k in open)x.open=open[k];});
+ om.querySelectorAll('[data-draft]').forEach(function(field){
+  var next=nm.querySelector('#'+field.id);if(next)next.value=field.value;
+ });
  var sb=document.getElementById('sendbox'),nsb=nm.querySelector('#sendbox');if(sb&&nsb)nsb.parentNode.replaceChild(sb,nsb);   // keeps what you typed
  om.parentNode.replaceChild(nm,om);
- applyX();if(window.mcAfterSwap)window.mcAfterSwap();if(window.mcHideScan)window.mcHideScan();if(window.mcNotify)window.mcNotify();if(window.mcPendPaint)window.mcPendPaint();if(window.mcTermsInit)window.mcTermsInit();window.scrollTo(0,y);
+ restoreTab(false);applyX();if(window.mcAfterSwap)window.mcAfterSwap();if(window.mcHideScan)window.mcHideScan();if(window.mcNotify)window.mcNotify();if(window.mcPendPaint)window.mcPendPaint();if(window.mcTermsInit)window.mcTermsInit();window.scrollTo(0,y);
  if(aid){var e=document.getElementById(aid);if(e&&document.activeElement!==e){try{e.focus({preventScroll:true});if(s0!==null)e.setSelectionRange(s0,s1);}catch(_){}}}
  return true;}
 function pull(){if(inflight)return inflight;
@@ -5287,7 +5705,7 @@ function pull(){if(inflight)return inflight;
   .catch(function(){inflight=null;return false;});return inflight;}
 function check(){if(!served||document.hidden)return;
  stamp().then(function(j){if(j.mtime>mt){var m=j.mtime;pull().then(function(ok){if(ok)mt=m;});}}).catch(function(){});}
-function fallback(){if(served||document.hidden||blocked()||hasText()||(conv&&!atBottom()))return;if(Date.now()-loaded>110000)location.reload();}
+function fallback(){if(served||document.hidden||blocked()||hasText()||(conv&&window.mcConvAtLatest&&!window.mcConvAtLatest()))return;if(Date.now()-loaded>110000)location.reload();}
 setInterval(function(){served?check():fallback();},served?15000:30000);
 document.addEventListener('visibilitychange',function(){if(!document.hidden){served?check():fallback();}});
 if(btn)btn.addEventListener('click',function(){
@@ -5670,7 +6088,7 @@ def fresh_pill(collected):
     if not collected:
         return '<span class="pill bad" title="Mission control hasn\u2019t collected anything yet.">No data yet</span>'
     return ('<button class="pill fresh ok" id="mc-refresh" type="button" data-collected="%d" data-interval="%d" title="Refresh now">'
-            '<span class="ft">Updated %s</span><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" '
+            '<span class="ft"><span class="fresh-prefix">Updated </span>%s</span><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" '
             'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5a8 8 0 1 1-2.4-5.7"/><path d="M20.5 3.5v5h-5"/></svg>'
             '</button>%s' % (int(collected), CFG["interval"], esc(ago(collected)), FRESH_JS))
 
@@ -5759,7 +6177,8 @@ def render(s):
     cv = s.get("conv") or {}
     words = s.get("agent_words") or []
     o.append('<div id="hidden-bar" class="hbar" style="display:none"></div>')
-    o.append('<section class="card"' + sec("g", "latest") + '><div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap">'
+    overview, compute, review, activity = [], [], [], []
+    overview.append('<section class="card"' + sec("g", "latest") + '><div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap">'
              '<h2>%s</h2>%s</div>' % (
                  ('<a href="%s" style="color:inherit;text-decoration:none">Agent\u2019s latest words</a>' % esc(cv["page"])) if cv.get("page") else "Agent\u2019s latest words",
                  ('<a class="pill dec" style="text-decoration:none" href="%s">Full conversation \u00b7 %s messages \u2192</a>' % (esc(cv["page"]), "{:,}".format(cv["count"])))
@@ -5798,22 +6217,22 @@ def render(s):
                         esc("Sub-agent \u00b7 " + w.get("who") if sub else "Agent \u00b7 earlier session" if earlier else "Agent"),
                         esc(hm(ep)), (" \u00b7 " + esc(ago(ep))) if ep else "", ('<span class="mdl">%s</span>' % esc(mt)) if mt else "",
                         " clip" if long else "", md(t), more))
-        o.append('<div class="chat">')
+        overview.append('<div class="chat">')
         if cut > 0:
-            o.append("<details style='border:none;padding:0;margin:4px 0 0;box-shadow:none;background:none'><summary class='small'>Earlier messages</summary>")
-            o.extend(bubble(w) for w in items[:cut])
+            overview.append("<details style='border:none;padding:0;margin:4px 0 0;box-shadow:none;background:none'><summary class='small'>Earlier messages</summary>")
+            overview.extend(bubble(w) for w in items[:cut])
             if cv.get("page"):
-                o.append('<div class="small" style="margin:6px 0 0 38px"><a href="%s">All %s messages →</a></div>' % (esc(cv["page"]), "{:,}".format(cv["count"])))
-            o.append("</details>")
-        o.extend(bubble(w) for w in items[cut:])
-        o.append("</div>")
+                overview.append('<div class="small" style="margin:6px 0 0 38px"><a href="%s">All %s messages →</a></div>' % (esc(cv["page"]), "{:,}".format(cv["count"])))
+            overview.append("</details>")
+        overview.extend(bubble(w) for w in items[cut:])
+        overview.append("</div>")
     else:
-        o.append('<div class="empty">No agent messages captured yet.</div>')
+        overview.append('<div class="empty">No agent messages captured yet.</div>')
     ly = cv.get("last_you") or {}
     if ly.get("epoch"):
-        o.append('<script type="application/json" id="mc-lastyou">%s</script>' % json.dumps({"e": ly["epoch"], "x": (ly.get("text") or "")[:400]}).replace("</", "<\\/"))
-    o.append(send_box(s))
-    o.append("</section>")
+        overview.append('<script type="application/json" id="mc-lastyou">%s</script>' % json.dumps({"e": ly["epoch"], "x": (ly.get("text") or "")[:400]}).replace("</", "<\\/"))
+    overview.append(send_box(s))
+    overview.append("</section>")
 
     # metric cards
     msx = ((s.get("progress") or {}).get("milestones") or {})
@@ -5840,16 +6259,16 @@ def render(s):
          (" \u00b7 ".join("%s %s" % (r.get("latest") or "no data", "\u2713" if r["status"] == "met" else "") for r in s.get("criteria", []) if r.get("parsed"))[:90])
          or "add them in the contract"),
     ]
-    o.append('<section class="cards"%s>' % sec("g", "cards"))
+    overview.append('<section class="cards"%s>' % sec("g", "cards"))
     tile_hue = {"Goal": "lime", "Last agent activity": "sky", "Plan": "violet", "Milestones": "violet", "Slurm jobs now": "teal",
                 "Idle or failed compute, 48 h": "orange", "Acceptance criteria": "pink"}
     short = {"Last agent activity": "Activity", "Slurm jobs now": "Slurm now", "Idle or failed compute, 48 h": "Idle 48 h", "Acceptance criteria": "Criteria"}
     for l, v, sub in cards:
-        o.append('<div class="m" style="--s:var(--%s)" title="%s"><div class="l">%s</div><div class="v">%s</div><div class="s">%s</div></div>'
+        overview.append('<div class="m" style="--s:var(--%s)" title="%s"><div class="l">%s</div><div class="v">%s</div><div class="s">%s</div></div>'
                  % (tile_hue.get(l, "slate"), esc(l), esc(short.get(l, l)), v, sub))
-    o.append("</section>")
+    overview.append("</section>")
 
-    o.append(progress_html(s))
+    overview.append(progress_html(s))
 
     # needs you
     needs = [f for f in s["flags"] if f.get("needs_you")]
@@ -5861,11 +6280,11 @@ def render(s):
         o.append("</section>")
     else:
         o.append('<div class="quiet"%s><span class="dot"></span>Nothing needs you right now%s</div>' % (
-            sec("g", "needs"), (' <span class="mut">\u00b7 %d amber item%s below</span>' % (len(ambers), "" if len(ambers) == 1 else "s")) if ambers else ""))
+            sec("g", "needs"), (' <span class="mut">\u00b7 %d amber item%s in Review or Activity</span>' % (len(ambers), "" if len(ambers) == 1 else "s")) if ambers else ""))
 
-    # plan + resources
+    # acceptance criteria, plan and resources
     if s.get("criteria"):
-        o.append('<section class="card"' + sec("g", "criteria") + '><h2>Acceptance criteria <span class="small mut">(checked against real test output)</span></h2><table>'
+        review.append('<section class="card"' + sec("g", "criteria") + '><h2>Acceptance criteria <span class="small mut">(checked against real test output)</span></h2><table>'
                  '<tr><th></th><th>Criterion</th><th>Latest</th><th>Best</th><th>Evidence</th></tr>')
         for r in s["criteria"]:
             if r["status"] == "met":
@@ -5879,12 +6298,12 @@ def render(s):
             ev = ("%s, %s%s%s" % (esc(r.get("source")), esc(ago(r.get("when"))), (" \u00b7 %d frames" % r["n_test"]) if r.get("n_test") else "",
                                    " \u00b7 training curve only" if r.get("from_curve") else "")) if r.get("latest") else (
                 "no test output found yet" if r["parsed"] else "not a number: the referee judges this one")
-            o.append('<tr><td class="%s" style="font-size:16px">%s</td><td>%s%s<div class="small mut">%s</div></td><td class="%s">%s</td><td>%s</td><td class="small mut">%s</td></tr>' % (
+            review.append('<tr><td class="%s" style="font-size:16px">%s</td><td>%s%s<div class="small mut">%s</div></td><td class="%s">%s</td><td>%s</td><td class="small mut">%s</td></tr>' % (
                 cls, ic, esc(r["text"]), ' <span class="pill neu">from goal</span>' if r.get("src") == "goal text" else "",
                 esc(r.get("rule") or ""), cls if r["status"] == "not met" else "", esc(r.get("latest") or "\u2013"), esc(r.get("best") or "\u2013"), ev))
-        o.append("</table></section>")
+        review.append("</table></section>")
     if p["steps"]:
-        o.append('<section class="grid2"><div class="card"%s><h2>Plan</h2>' % sec("g", "plan"))
+        overview.append('<section class="card"%s><h2>Plan</h2>' % sec("g", "plan"))
         for st in p["steps"]:
             stt = str(st.get("status", "")).lower()
             if stt in ("completed", "done", "complete"):
@@ -5893,46 +6312,45 @@ def render(s):
                 cls, ic = "prog", "\u25b6"
             else:
                 cls, ic = "pend", "\u25cb"
-            o.append('<div class="step %s"><span class="i">%s</span><span>%s</span></div>' % (cls, ic, esc(st.get("step"))))
-        o.append('<div class="small mut" style="margin-top:6px">Updated %s%s</div>' % (
+            overview.append('<div class="step %s"><span class="i">%s</span><span>%s</span></div>' % (cls, ic, esc(st.get("step"))))
+        overview.append('<div class="small mut" style="margin-top:6px">Updated %s%s</div>' % (
             esc(ago(iso_epoch(p["ts"]))), (" \u00b7 " + esc(trunc(p["expl"], 200))) if p["expl"] else ""))
-        o.append('</div><div class="card"%s>' % sec("g", "resources"))
-    else:
-        o.append('<section><div class="card"%s>' % sec("g", "resources"))
-    o.append(resources_html(s["resources"], {s.get("node_name") or "node": s.get("node") or {}}, c, s.get("history") or []))
-    o.append(storage_html(s.get("storage")))
-    o.append("</div></section>")
-    o.append('<div style="height:14px"></div>' if p["steps"] else "")
+        overview.append("</section>")
+
+    compute.append('<section class="card"%s>' % sec("g", "resources"))
+    compute.append(resources_html(s["resources"], {s.get("node_name") or "node": s.get("node") or {}}, c, s.get("history") or []))
+    compute.append(storage_html(s.get("storage")))
+    compute.append("</section>")
 
     # integrity
     integ = [f for f in s["flags"] if f["area"] == "integrity" and not in_needs(f)]
-    o.append('<section class="card"%s><h2>Scientific integrity %s</h2>' % (sec("g", "integrity"), ask_all_btn(integ, s["key"], "Ask about these")))
+    review.append('<section class="card"%s><h2>Scientific integrity %s</h2>' % (sec("g", "integrity"), ask_all_btn(integ, s["key"], "Ask about these")))
     if integ:
-        o.append(flag_list_html(integ))
+        review.append(flag_list_html(integ))
     elif not any(f["area"] == "integrity" for f in s["flags"]):
-        o.append('<div class="empty">No contract breaks, unexplained parameter changes or shortcut wording found.</div>')
-    o.append(contract_card_html(s))
+        review.append('<div class="empty">No contract breaks, unexplained parameter changes or shortcut wording found.</div>')
+    review.append(contract_card_html(s))
     sc = s["params"]["scan"]
-    o.append('<div class="rnote" style="margin:10px 0 0">Scanned %s input file%s changed in the last %g h under <span class="mono">%s</span>%s.</div>' % (
+    review.append('<div class="rnote" style="margin:10px 0 0">Scanned %s input file%s changed in the last %g h under <span class="mono">%s</span>%s.</div>' % (
         sc.get("files") or 0, "" if sc.get("files") == 1 else "s", CFG["scan_hours"], esc(", ".join(sc.get("roots") or []) or "the goal folder"),
         " (cut short)" if sc.get("truncated") else ""))
-    o.append("</section>")
-    o.append(memory_html(s))
-    o.append(terms_html(s))
+    review.append("</section>")
+    review.append(memory_html(s))
+    review.append(terms_html(s))
 
     # other flags (goal / compute amber+info not shown above)
     other = [f for f in s["flags"] if f["area"] in ("goal", "compute", "connection") and not in_needs(f)]
     if other:
-        o.append('<section class="card"%s><h2>Watchdog %s</h2>' % (sec("g", "watchdog"), ask_all_btn(other, s["key"], "Ask about these")))
-        o.append(flag_list_html(other))
-        o.append("</section>")
+        activity.append('<section class="card"%s><h2>Watchdog %s</h2>' % (sec("g", "watchdog"), ask_all_btn(other, s["key"], "Ask about these")))
+        activity.append(flag_list_html(other))
+        activity.append("</section>")
 
     # timeline
-    o.append('<section class="card"' + sec("g", "timeline") + '><h2>What happened <span class="h2n">newest first</span></h2><div class="tl">')
+    activity.append('<section class="card"' + sec("g", "timeline") + '><h2>What happened <span class="h2n">newest first</span></h2><div class="tl">')
     if s["timeline"]:
         for i, t in enumerate(s["timeline"]):
             if i == 12:
-                o.append('<details class="fold"><summary>%d older</summary>' % (len(s["timeline"]) - 12))
+                activity.append('<details class="fold"><summary>%d older</summary>' % (len(s["timeline"]) - 12))
             lab, cls = KIND_PILL.get(t.get("kind"), (t.get("kind") or "cmd", "neu"))
             extra = ""
             if t.get("exit") not in (None, 0):
@@ -5941,63 +6359,71 @@ def render(s):
                 extra += ' <span class="pill ok">job %s</span>' % esc(t["jobid"])
             if t.get("watch"):
                 extra += ' <span class="pill warn">%s</span>' % esc(", ".join(t["watch"][:3]))
-            o.append('<div class="e"><span class="tm">%s</span><span class="w"><span class="pill %s">%s</span></span><span class="tx" onclick="this.classList.toggle(\'open\')">'
+            activity.append('<div class="e"><span class="tm">%s</span><span class="w"><span class="pill %s">%s</span></span><span class="tx" onclick="this.classList.toggle(\'open\')">'
                      '<span class="small mut">%s</span> %s%s</span></div>' % (
                          esc(hm(t.get("epoch"))), cls, esc(lab), esc(t.get("who") if t.get("who") not in ("you", "decision") else ""),
                          esc(trunc(t.get("text"), 1200)), extra))
         if len(s["timeline"]) > 12:
-            o.append("</details>")
+            activity.append("</details>")
     else:
-        o.append('<div class="empty">No notable agent actions in the window.</div>')
-    o.append("</div></section>")
+        activity.append('<div class="empty">No notable agent actions in the window.</div>')
+    activity.append("</div></section>")
 
     # instructions
-    o.append('<section class="card"' + sec("g", "instructions") + '><h2>Your instructions to the agents</h2><div class="small mut" style="margin-bottom:6px">Captured from the session logs. Make binding adds one to the contract as an amendment, so later checks hold the agents to it.</div>')
+    review.append('<section class="card"' + sec("g", "instructions") + '><h2>Your instructions to the agents</h2><div class="small mut" style="margin-bottom:6px">Captured from the session logs. Make binding adds one to the contract as an amendment, so later checks hold the agents to it.</div>')
     if s["instructions"]:
-        o.append("<table><tr><th>ID</th><th>When</th><th>To</th><th>Instruction</th></tr>")
+        review.append("<table><tr><th>ID</th><th>When</th><th>To</th><th>Instruction</th></tr>")
         for u in s["instructions"][:25]:
-            o.append('<tr><td class=mono>%s%s</td><td class=mut style="white-space:nowrap">%s</td><td class=mut>%s</td><td>%s%s</td></tr>' % (
+            review.append('<tr><td class=mono>%s%s</td><td class=mut style="white-space:nowrap">%s</td><td class=mut>%s</td><td>%s%s</td></tr>' % (
                 esc(u["id"]), ' <span class="pill ok">in contract</span>' if u["promoted"] else "", esc(hm(iso_epoch(u.get("ts")))),
                 esc(u.get("who")), esc(trunc(u["text"], 400)), "" if u["promoted"] else '<div class="cacts" data-ckey="%s">%s<div class="actmsg"></div></div>' % (
                     esc(s["key"]), act_btn({"label": "Make binding", "op": "bind", "uid": u["id"],
                                             "confirm": "Add this instruction to the contract as an amendment?\n\n" + trunc(u["text"], 300)}, "btn2 sm"))))
-        o.append("</table>")
+        review.append("</table>")
     else:
-        o.append('<div class="empty">None captured yet.</div>')
-    o.append("</section>")
+        review.append('<div class="empty">None captured yet.</div>')
+    review.append("</section>")
 
     # collapsibles
 
     if g.get("notmux"):
-        o.append('<details' + sec("g", "screen") + '><summary>Live screen</summary><div class="empty">This agent runs outside tmux, so there is no screen to show. '
-                 'Its messages and actions above come from its session log.</div></details>')
+        activity.append('<details' + sec("g", "screen") + '><summary>Live screen</summary><div class="empty">This agent runs outside tmux, so there is no screen to show. '
+                 'Its messages and actions come from its session log.</div></details>')
     else:
-        o.append("<details" + sec("g", "screen") + "><summary>Live screen: tmux %s (last %d lines)</summary><pre>%s</pre></details>" % (
+        activity.append("<details" + sec("g", "screen") + "><summary>Live screen: tmux %s (last %d lines)</summary><pre>%s</pre></details>" % (
             esc(s["session"]), len(s["pane"]), esc("\n".join(s["pane"])) or "(nothing captured)"))
     if s["resources"]:
-        o.append("<details" + sec("g", "slurm") + "><summary>Slurm jobs</summary><table><tr><th>Cluster</th><th>Job</th><th>Name</th><th>State</th><th>Partition</th><th>Time</th><th>Cores</th><th>Submitted by</th></tr>")
+        compute.append("<details" + sec("g", "slurm") + "><summary>Slurm jobs</summary><table><tr><th>Cluster</th><th>Job</th><th>Name</th><th>State</th><th>Partition</th><th>Time</th><th>Cores</th><th>Submitted by</th></tr>")
         for r in s["resources"]:
             for j in r["jobs"]:
-                o.append("<tr><td>%s</td><td class=mono>%s</td><td>%s</td><td>%s</td><td>%s</td><td class=mut>%s / %s</td><td>%s</td><td class=mut>%s</td></tr>" % (
+                compute.append("<tr><td>%s</td><td class=mono>%s</td><td>%s</td><td>%s</td><td>%s</td><td class=mut>%s / %s</td><td>%s</td><td class=mut>%s</td></tr>" % (
                     esc(r["name"]), esc(j["id"]), esc(trunc(j["name"], 40)), esc(j["state"]) + ((" <span class=mut>(%s)</span>" % esc(j["reason"])) if j["state"] == "PENDING" else ""),
                     esc(j["part"]), esc(j["used"]), esc(j["limit"]), esc(j["cpus"]), esc(j["by"] or "\u2013")))
-        o.append("</table></details>")
-    o.append("<details" + sec("g", "sessions") + "><summary>Agent sessions (%d)</summary><table><tr><th>Agent</th><th>Host</th><th>Kind</th><th>Last active</th><th>Calls</th><th>Errors</th><th>Tokens</th><th>Folder</th></tr>" % len(s["sessions"]))
+        compute.append("</table></details>")
+    activity.append("<details" + sec("g", "sessions") + "><summary>Agent sessions (%d)</summary><table><tr><th>Agent</th><th>Host</th><th>Kind</th><th>Last active</th><th>Calls</th><th>Errors</th><th>Tokens</th><th>Folder</th></tr>" % len(s["sessions"]))
     for x in s["sessions"]:
-        o.append("<tr><td>%s%s</td><td>%s</td><td>%s</td><td class=mut>%s</td><td>%s</td><td>%s</td><td class=mut>%s</td><td class='mut small mono'>%s</td></tr>" % (
+        activity.append("<tr><td>%s%s</td><td>%s</td><td>%s</td><td class=mut>%s</td><td>%s</td><td>%s</td><td class=mut>%s</td><td class='mut small mono'>%s</td></tr>" % (
             esc(x["label"]), ' <span class="pill dec">goal</span>' if x["role"] == "goal" else "", esc(x["host"]), esc(x["kind"]),
             esc(ago(x["last"])), esc(x["calls"]), esc(x["errors"]), esc("{:,}".format(x["tokens"]) if x.get("tokens") else "\u2013"), esc(trunc(x["cwd"], 50))))
-    o.append("</table></details>")
+    activity.append("</table></details>")
     ref = s.get("referee") or {}
     if ref.get("text"):
-        o.append("<details" + sec("g", "referee") + "><summary>Referee review (%s)</summary><pre>%s</pre></details>" % (esc(ago(ref.get("mtime"))), esc(trunc(ref["text"], 12000))))
+        review.append("<details" + sec("g", "referee") + "><summary>Referee review (%s)</summary><pre>%s</pre></details>" % (esc(ago(ref.get("mtime"))), esc(trunc(ref["text"], 12000))))
     ct = s["contract"]
-    o.append("<details" + sec("g", "contract") + "><summary>Contract: %d clauses, %d watched parameters, %d amendments</summary>" % (len(ct["clauses"]), len(ct["watch"]), len(ct["amends"])))
+    review.append("<details" + sec("g", "contract") + "><summary>Contract: %d clauses, %d watched parameters, %d amendments</summary>" % (len(ct["clauses"]), len(ct["watch"]), len(ct["amends"])))
     for cl in ct["clauses"]:
-        o.append('<div class="small" style="margin:4px 0"><b>%s</b> %s</div>' % (esc(cl["id"]), esc(cl["text"])))
+        review.append('<div class="small" style="margin:4px 0"><b>%s</b> %s</div>' % (esc(cl["id"]), esc(cl["text"])))
     for a in ct["amends"]:
-        o.append('<div class="small" style="margin:4px 0"><b>%s</b> <span class=mut>%s</span> %s</div>' % (esc(a["id"]), esc(a["when"]), esc(a["text"])))
-    o.append("</details>")
+        review.append('<div class="small" style="margin:4px 0"><b>%s</b> <span class=mut>%s</span> %s</div>' % (esc(a["id"]), esc(a["when"]), esc(a["text"])))
+    review.append("</details>")
+
+    jobs = sum(len(r["jobs"]) for r in s["resources"])
+    o.append(page_tabs("Session views", [
+        ("overview", "Overview", None, "".join(overview)),
+        ("compute", "Compute", jobs or None, "".join(compute)),
+        ("review", "Review", None, "".join(review)),
+        ("activity", "Activity", len(s["timeline"]) or None, "".join(activity)),
+    ]))
 
     hs = " \u00b7 ".join('%s <span style="color:var(--%s)">%s</span>' % (esc(h["name"]), "grn" if h["ok"] else "red", "ok" if h["ok"] else "down") for h in s["hosts"])
     o.append('<footer><div>%s</div><div>Collected %s, page built %s; new data every %d min.</div>'
