@@ -3835,7 +3835,7 @@ function restore(p){if(!p)return;var el=p.el;
   if(i>=0)el=L.querySelector('[data-i="'+i+'"]'+(p.day?'.day':':not(.day)'))||L.querySelector('[data-i="'+i+'"]');}
  if(el){var d=el.getBoundingClientRect().top-p.t;if(d)window.scrollBy(0,d);}}
 function far(el){if(!el)return false;var r=el.getBoundingClientRect();return r.top>window.innerHeight*4+AHEAD||r.bottom<-(window.innerHeight*3+AHEAD);}
-function count(){var s=D.length.toLocaleString()+' messages';if(items.length!==D.length||Q.value)s+=' · '+items.length.toLocaleString()+' match';document.getElementById('n').textContent=s;}
+function count(){var s=D.length.toLocaleString()+' messages';if(Q.value)s+=' · '+items.filter(function(m){return !m.pend;}).length.toLocaleString()+' match';document.getElementById('n').textContent=s;}
 function sentinels(){var olderUp=!newestFirst(),moreOld=first>0,moreNew=end<items.length;
  function set(el,more,isOld,edge){el.hidden=!items.length||(!more&&!edge);el.disabled=!more;
   el.textContent=more?(isOld?'Loading earlier messages…':'Loading later messages…'):'Start of the conversation';}
