@@ -8,6 +8,7 @@
 #
 #   tools/private-check.sh            check every tracked file (the pre-push hook runs this)
 #   tools/private-check.sh --staged   check only what is about to be committed (the pre-commit hook)
+#   tools/private-check.sh --message FILE   check a commit message (FILE, or - for stdin; commit-msg and pre-push hooks)
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 words=$(for f in "$(git rev-parse --git-dir 2> /dev/null)/info/private-words" "$HOME/.config/mission-control/private-words" \
@@ -15,7 +16,9 @@ words=$(for f in "$(git rev-parse --git-dir 2> /dev/null)/info/private-words" "$
           [ -f "$f" ] && grep -vE '^[[:space:]]*(#|$)' "$f" | sed 's/[[:space:]]*$//'
         done | sort -u)
 [ -z "$words" ] && exit 0
-if [ "${1:-}" = --staged ]; then
+if [ "${1:-}" = --message ]; then
+  text=$(cat "${2:--}" | grep -v '^#')   # commit messages are public too; git's own comment lines are skipped
+elif [ "${1:-}" = --staged ]; then
   text=$(git diff --cached -U0 --diff-filter=ACMR | grep -E '^\+' | grep -v '^+++'; git diff --cached --name-only --diff-filter=ACMR)
 else
   text=$(git ls-files; git ls-files -z | grep -zvE '\.(png|jpe?g|gif|webp|pdf|ico)$' | xargs -0 cat 2> /dev/null)   # images: names only

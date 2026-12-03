@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Commit messages are public on GitHub too: refuse one that mentions a private word (node, machine or user names).
+bash "$(git rev-parse --show-toplevel)/tools/private-check.sh" --message "$1" || {
+  echo "commit-msg: reword the message without those words." >&2; exit 1; }
