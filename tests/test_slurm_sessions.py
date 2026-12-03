@@ -41,6 +41,8 @@ def write_sample(root):
 def analyze_sample(root):
     env = {"MC_DIR": str(root), "RF_HOST": "example", "NODES": "example", "PATH": os.environ["PATH"],
            "PYTHONDONTWRITEBYTECODE": "1"}
+    if "TZ" in os.environ:   # the sample's job times are written in this process's local time; read them the same way
+        env["TZ"] = os.environ["TZ"]
     subprocess.run([sys.executable, str(ROOT / "lib" / "mc.py"), "analyze"], env=env, check=True,
                    stdout=subprocess.PIPE, text=True)
 

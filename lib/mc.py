@@ -4423,6 +4423,15 @@ def discover_goals(shared):
     for g in goals:
         live_names.update((g.get("tm") or {}).get("members") or [])
     valid_nodes = set(shared["nodes"]) | set(shared.get("logins", {})) | ({LOCAL_NAME} if shared["local"] else set())
+    last_ok = {}
+
+    def answered(node):   # when the node last answered (mctl writes state/last_<node> after each good read); 0 = unknown
+        if node not in last_ok:
+            try:
+                last_ok[node] = float(open(os.path.join(STATE, "last_" + node)).read().strip() or 0)
+            except (OSError, ValueError):
+                last_ok[node] = 0
+        return last_ok[node]
     for g in goals:
         seen[g["key"]] = {"name": g["name"], "node": g["node"], "last_seen": NOW}
     for k, v in list(seen.items()):
@@ -4438,7 +4447,8 @@ def discover_goals(shared):
             del seen[k]
         elif (forgot.get(k) or 0) >= (v.get("last_seen") or 0):
             continue   # removed by you after it was last seen; shown again once it runs again
-        elif not node_ok:
+        elif not node_ok and (v.get("last_seen") or 0) >= answered(v.get("node")) - 60:
+            # running when the node last answered: can't tell now. One that had ended before then stays ended (below).
             goals.append({"name": v["name"], "node": v["node"], "key": k, "tm": {}, "doc": None, "unreachable": True, "last_seen": v.get("last_seen")})
         elif age < 86400:
             goals.append({"name": v["name"], "node": v["node"], "key": k, "tm": {}, "doc": None, "ended": True, "last_seen": v.get("last_seen")})
