@@ -4413,6 +4413,7 @@ def write_conv_page(snap, nav):
 # ---------------------------------------------------------------- goals: discovery and orchestration
 def discover_goals(shared):
     goals = []
+    requested = set(re.split(r"[\s,]+", CFG["goals"])) - {"auto", "*"}
     for n, nd in list(shared["nodes"].items()) + list(shared.get("logins", {}).items()):
         doc = nd["doc"]
         if not doc or not doc.get("ok"):
@@ -4421,6 +4422,9 @@ def discover_goals(shared):
         if not doc.get("multi"):
             tmx = {(tmx.get("session") or CFG["session"]): tmx} if tmx else {}
         for sess, tm in tmx.items():
+            # A slower host can still have a missing-session placeholder from the previous GOALS list.
+            if tm.get("found") is False and sess not in requested:
+                continue
             goals.append({"name": sess, "node": n, "tm": tm, "doc": doc})
     ld = shared["local"]
     if ld and ld.get("ok") and ld.get("multi"):

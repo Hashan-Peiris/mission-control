@@ -134,3 +134,12 @@ class ComputeSessions(unittest.TestCase):
         for table in ("jobs", "acct"):
             self.assertEqual(west[table][0]["_session"], "")
             self.assertEqual(east[table][0]["_session"], "one")
+
+    def test_auto_ignores_old_explicit_placeholders_on_slower_hosts(self):
+        nodes = {name: {"doc": {"ok": True, "multi": True, "tmux": {"run": {"found": found}}}}
+                 for name, found in (("live", True), ("cached", False))}
+        shared = {"nodes": nodes, "local": None}
+        with patch.object(mc, "STATE", str(self.home)), patch.dict(mc.CFG, goals="auto run"):
+            self.assertEqual(len(mc.discover_goals(shared)), 2)
+            mc.CFG["goals"] = "auto"
+            self.assertEqual([g["key"] for g in mc.discover_goals(shared)], ["run"])
