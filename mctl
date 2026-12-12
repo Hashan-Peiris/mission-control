@@ -308,7 +308,7 @@ collect() {
   : > "$dir/status"
   # Agent nodes: the configured ones plus any node your connection script keeps a shared connection to on the Rockfish
   # login node (found last cycle, private address, ssh answering). New tmux sessions need no configuration.
-  local n an nested="" probe="" every rc
+  local n an nested="" probe="" every rc node_cfg rf_read=0 sj_read=0
   if [ "${AUTO_NODES:-1}" = 1 ]; then
     for an in $(cat "$STATE/auto_nodes" 2>/dev/null); do
       case " $NODES " in *" $an "*) ;; *) NODES="$NODES $an" ;; esac
@@ -326,9 +326,19 @@ collect() {
       cp "$LATEST/node_$n.json" "$dir/node_$n.json"; : > "$dir/node_$n.err"   # checked less often: keep its last reading
       echo "node:$n 0 0" >> "$dir/status"; continue
     fi
+    # A direct HOSTS alias can also be the login connection. Read it once, so the
+    # same pane doesn't become two goals and two collectors don't race on its cache.
+    node_cfg=$cfg
+    if [ "${LOGIN_DIGESTS:-1}" = 1 ] && [ "$(node_route "$n")" = direct ] && [ "$every" = 0 ] \
+       && [[ " ${GOALS:-auto} " =~ [[:space:],](auto|\*)[[:space:],] ]]; then
+      case "$n" in
+        "${RF_HOST:-}") node_cfg=$($PY "$MC_DIR/lib/mc.py" digest-config --login rockfish-login --node); rf_read=1 ;;
+        "${SJ_HOST:-}") node_cfg=$($PY "$MC_DIR/lib/mc.py" digest-config --login skipjack-login --node); sj_read=1 ;;
+      esac
+    fi
     (
       t=$SECONDS
-      run_node "$n" python3 - "$cfg" < "$MC_DIR/lib/remote_digest.py" > "$dir/node_$n.json" 2> "$dir/node_$n.err"
+      run_node "$n" python3 - "$node_cfg" < "$MC_DIR/lib/remote_digest.py" > "$dir/node_$n.json" 2> "$dir/node_$n.err"
       rc=$?; [ $rc -eq 0 ] && date +%s > "$STATE/last_$n"
       echo "node:$n $rc $((SECONDS - t))" >> "$dir/status"
     ) &
@@ -354,12 +364,12 @@ collect() {
         > "$dir/scythe.txt" 2> "$dir/scythe.err"; echo "scythe $? 0" >> "$dir/status" ) &
   fi
   # Agents running on the login nodes themselves (only live sessions; read-only, a few seconds)
-  if [ "${LOGIN_DIGESTS:-1}" = 1 ] && [ -n "${RF_HOST:-}" ]; then
+  if [ "${LOGIN_DIGESTS:-1}" = 1 ] && [ -n "${RF_HOST:-}" ] && [ "$rf_read" = 0 ]; then
     ( t=$SECONDS; hcfg=$($PY "$MC_DIR/lib/mc.py" digest-config --login rockfish-login) || hcfg=""
       rssh "$RF_HOST" python3 - "$hcfg" < "$MC_DIR/lib/remote_digest.py" > "$dir/host_rockfish-login.json" 2> "$dir/host_rockfish-login.err"
       echo "rockfish-login $? $((SECONDS - t))" >> "$dir/status" ) &
   fi
-  if [ "${LOGIN_DIGESTS:-1}" = 1 ] && [ -n "${SJ_HOST:-}" ]; then
+  if [ "${LOGIN_DIGESTS:-1}" = 1 ] && [ -n "${SJ_HOST:-}" ] && [ "$sj_read" = 0 ]; then
     ( t=$SECONDS; hcfg=$($PY "$MC_DIR/lib/mc.py" digest-config --login skipjack-login) || hcfg=""
       if [ -n "${SJ_CP:-}" ] || [ "${SJ_ROUTE:-auto}" = direct ] || [ -z "${RF_HOST:-}" ]; then
         rssh "$SJ_HOST" python3 - "$hcfg" < "$MC_DIR/lib/remote_digest.py"

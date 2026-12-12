@@ -3,6 +3,7 @@
 # Python 3.6+, standard library only. Prints one JSON document to stdout.
 # Usage: python3 - <base64-json-config>   (script on stdin, config as one argument)
 import base64
+import datetime
 import glob
 import hashlib
 import json
@@ -542,11 +543,115 @@ def tmux_info(sess, procs):
     d["pane_tail"] = [trunc(x, 400) for x in lines[-220:]]
     fam = descendants(procs, roots)
     d["family_pids"] = len(fam)
-    d["codex_running"] = any("codex" in procs[p]["cmd"].lower() for p in fam if p in procs)
-    d["claude_running"] = any(re.search(r"(^|/|\s)claude(\s|$)", procs[p]["cmd"]) for p in fam if p in procs)
+    # A job name such as --job-name=codex-shell doesn't mean the agent is running.
+    cmds = [procs[p]["cmd"] for p in fam if p in procs and not re.match(r"^(?:\S*/)?s(?:run|alloc)\b", procs[p]["cmd"])]
+    d["codex_running"] = any("codex" in cmd.lower() for cmd in cmds)
+    d["claude_running"] = any(re.search(r"(^|/|\s)claude(\s|$)", cmd) for cmd in cmds)
     d["agent_cmds"] = [trunc(procs[p]["cmd"], 200) for p in fam if p in procs and
                        re.search(r"codex|claude", procs[p]["cmd"], re.I)][:6]
     return d, fam
+
+
+def slurm_agent(tm, procs):
+    """Only the active pane has a screen capture. A bare allocation isn't evidence of an agent."""
+    pane = next((p for p in tm.get("panes", []) if p["active"] and not p["dead"]), None)
+    if not pane:
+        return
+    family = descendants(procs, [pane["pid"]])
+    steps = []
+    for pid in family:
+        cmd = procs.get(pid, {}).get("cmd", "")
+        exe = os.path.basename((cmd.split() or [""])[0])
+        if exe == "salloc" or (exe == "srun" and re.search(r"\s--pty(?:[=\s]|$)", cmd)):
+            steps.append((exe == "srun", pid, cmd))
+    if not steps:
+        return
+    _, pid, cmd = max(steps)
+    tail = "\n".join(tm.get("pane_tail", [])[-8:])
+    footer = re.search(r"[\w.-]+@[\w.-]+\s+slurm\s+(\d+)\b", tail, re.I)
+    arg = re.search(r"\s--jobid[= ](\d+)\b", cmd)
+    if arg and footer and arg[1] != footer[1]:
+        return
+    if re.search(r"Claude Code|(?:Opus|Sonnet|Haiku) \d|bypass permissions|accept edits on|shift\+tab to cycle", tail, re.I):
+        kind = "claude"
+    elif footer or re.search(r"OpenAI Codex|GPT-[\w.-]+[ ·]+(?:x?high|medium|low|thinking)|context left", tail, re.I):
+        kind = "codex"
+    else:
+        return
+    try:
+        cwd = os.readlink("/proc/%d/cwd" % pid)
+    except OSError:
+        cwd = pane["path"]
+    chdir = re.search(r"\s(?:--chdir[= ]|-D\s*)(\S+)", cmd)
+    if chdir:
+        cwd = os.path.join(cwd, chdir[1])
+    if cwd and os.path.isabs(cwd):
+        job = arg or footer
+        return kind, os.path.normpath(cwd), job[1] if job else None
+
+
+def rollout_cwd(path):
+    """A bounded header read suffices to reject child threads, even in the same folder."""
+    try:
+        with open(path, "rb") as f:
+            row = json.loads(f.readline(128 * 1024))
+        if row.get("type") != "session_meta":
+            return
+        payload = row["payload"]
+        meta = payload.get("meta") or payload
+        if (meta.get("parent_thread_id") or meta.get("agent_role") or meta.get("source") == "exec"
+                or "subagent" in str(meta.get("source")).lower()):
+            return ""  # cache known exclusions, retry an incomplete header
+        cwd = meta.get("cwd")
+        if isinstance(cwd, str) and os.path.isabs(cwd):
+            return os.path.normpath(cwd)
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        pass
+
+
+def step_transcript(kind, cwd, cache, index):
+    """Index recent main threads once per host read. Reuse immutable rollout headers across reads."""
+    key = (kind, cwd if kind == "claude" else "")
+    if key not in index:
+        if kind == "codex":
+            today = datetime.date.today()
+            dates = [(today - datetime.timedelta(days=i)).strftime("%Y/%m/%d") for i in range(4)]
+            patterns = ["~/.codex*/sessions/%s/rollout-*.jsonl" % day for day in dates]
+        else:
+            patterns = ["~/.claude*/projects/%s/*.jsonl" % re.sub(r"[^A-Za-z0-9]", "-", cwd)]
+        # Keep following an active rollout after its start date falls outside the search window.
+        paths = set(cache.get("step_paths", [])) if kind == "codex" else set()
+        for pattern in patterns:
+            for path in glob.iglob(os.path.expanduser(pattern)):
+                paths.add(path)
+                if len(paths) >= 512:
+                    break
+            if len(paths) >= 512:
+                break
+        recent = []
+        for path in paths:
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            recent.append((st.st_mtime, path, st.st_ino))
+        best = index[key] = {}
+        headers = {}
+        for mtime, path, ino in sorted(recent, reverse=True):
+            if kind == "claude":
+                if mtime >= CUTOFF and not os.path.basename(path).startswith("agent-"):
+                    best[cwd] = path
+                    break
+                continue
+            old = cache.get("rollout_headers", {}).get(path)
+            folder = old[1] if old and old[0] == ino else rollout_cwd(path)
+            if folder is not None:
+                headers[path] = [ino, folder]
+            if folder:
+                best.setdefault(folder, path)
+        if kind == "codex":
+            cache["rollout_headers"] = headers
+    return index[key].get(cwd)
 
 
 # ---------------------------------------------------------------- session parsing
@@ -1607,9 +1712,32 @@ def main():
                 n = lst[0][1]
                 if n not in names:
                     names.append(n)
+    try:
+        os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
+        if not CFG.get("cache") and not os.path.exists(CACHE_PATH) and os.path.exists(LEGACY_CACHE) and CFG.get("label") == "node":
+            os.rename(LEGACY_CACHE, CACHE_PATH)  # the shared-name cache from older versions: first compute node keeps it
+        with open(CACHE_PATH) as f:
+            cache = json.load(f)
+    except Exception:  # noqa
+        cache = {}
+    if cache.get("version") != CACHE_VERSION:
+        cache = {"version": CACHE_VERSION}   # rebuild once, so full conversations are captured from the beginning
+    files_state = cache.get("files", {})
+    cache.pop("param_scan", None)
+
     tmux, fams, seen_panes = {}, {}, {}
+    step_files, step_index = {}, {}
     for n in names:
         tm, fam = tmux_info(n, procs)
+        step = path = None
+        if not any(agent_kind(procs[p]["cmd"]) for p in fam if p in procs):
+            step = slurm_agent(tm, procs)
+        if step and (step[0] != "claude" or WITH_CLAUDE):
+            kind, cwd, job = step
+            path = step_transcript(kind, cwd, cache, step_index)
+            if path:
+                tm[kind + "_running"] = True
+                tm["slurm_job"] = job
         if n not in explicit and not (tm.get("codex_running") or tm.get("claude_running")):
             continue  # auto mode: only sessions that run an agent
         pk = tuple(sorted(p.get("pid") for p in tm.get("panes") or []))
@@ -1622,6 +1750,8 @@ def main():
         tm["members"] = [x[1] for x in members.get(grp, [])] or [n]
         tm["session"] = show
         tmux[show], fams[show] = tm, fam
+        if path:
+            step_files.setdefault(path, []).append(show)
     all_fam = set()
     for fam in fams.values():
         all_fam |= fam
@@ -1666,6 +1796,11 @@ def main():
     for n, fam in fams.items():
         for fp in list(open_session_files(fam)) + list(claude_transcripts(fam, procs)):
             open_by_goal.setdefault(fp, n)
+    # Direct file evidence wins. Two steps with the same newest log are ambiguous.
+    for fp, owners in step_files.items():
+        if len(owners) == 1:
+            open_by_goal.setdefault(fp, owners[0])
+    cache["step_paths"] = [fp for fp in step_files if "rollout-" in os.path.basename(fp)]
     open_files = open_by_goal
     # other agent processes of this user (outside the watched tmux sessions)
     other_agent_pids = [p for p, v in procs.items() if re.search(r"codex|claude", v["cmd"], re.I) and p not in all_fam]
@@ -1674,19 +1809,6 @@ def main():
     out["login"] = bool(CFG.get("login"))
     if CFG.get("report_masters"):
         out["ssh_masters"] = ssh_masters(procs)
-
-    try:
-        os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
-        if not CFG.get("cache") and not os.path.exists(CACHE_PATH) and os.path.exists(LEGACY_CACHE) and CFG.get("label") == "node":
-            os.rename(LEGACY_CACHE, CACHE_PATH)  # the shared-name cache from older versions: first compute node keeps it
-        with open(CACHE_PATH) as f:
-            cache = json.load(f)
-    except Exception:  # noqa
-        cache = {}
-    if cache.get("version") != CACHE_VERSION:
-        cache = {"version": CACHE_VERSION}   # rebuild once, so full conversations are captured from the beginning
-    files_state = cache.get("files", {})
-    cache.pop("param_scan", None)
 
     codex_home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
     cands = {}
@@ -1708,7 +1830,7 @@ def main():
                     except Exception:  # noqa
                         pass
     for fp in list(open_files) + list(other_open):
-        cands[fp] = "claude" if "/.claude/" in fp else "codex"
+        cands[fp] = "claude" if re.search(r"/\.claude[^/]*/projects/", fp) else "codex"
 
     sessions = []
     new_files_state = {}

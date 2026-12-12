@@ -12,8 +12,9 @@ cancels jobs and never types into a session by itself. Everything it sends you, 
 ## What it already sees, without your help
 
 - Your tmux screen, your session log (messages, tool calls, plan or todo list, compactions, model, usage left).
-- Slurm tables and node load on the machines it watches. A job counts as yours when its working directory is
-  inside your session's working folder (the folder the session started in).
+- Slurm tables and node load on the machines it watches. Your interactive allocation counts when the step or
+  screen identifies its job ID. Other jobs are linked by submission records or the closest matching session
+  folder. Jobs shared by several possible owners stay on the main dashboard.
 - Edits to input files and scripts (VASP INCAR and POTCAR, DeePMD input.json, LAMMPS inputs), checked against the
   goal's contract. Unit tests (`tests/test_*.py`, `conftest.py`) are skipped, so keep made-up test inputs there.
 - Files in your working folder: `.mc/*`, `DECISIONS.md`, `START_GOAL.md` or `START_TASK.md`, and test logs (names

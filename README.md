@@ -346,6 +346,12 @@ when you start a new tmux session.
   this PC's WSL, and any node your connection script keeps a shared connection to on the Rockfish login
   node. Agents running outside tmux (screen, nohup, an IDE terminal) are found too and named
   "codex in <folder>".
+- For an interactive `srun --pty` or `salloc` session, leave the agent visible in the active tmux pane.
+  The login node matches its screen and the step's working folder to the most recently updated main
+  transcript in the shared home. It checks the last four dates under `~/.codex*/sessions/` and the
+  matching project under `~/.claude*/projects/`. No compute-node connection or extra job step is needed.
+  If you change folders inside the allocation or two panes match the same log, the conversation may
+  be unavailable. Send and Answer still use the login-node pane.
 - `dashboard.html` is the overview: one card per session, grouped by host, with what the agent is doing
   now (working, sleeping until a check, waiting for you, silent) and its latest words.
 - The bar at the top of every page lists all sessions with a status dot; one click switches between them.
@@ -474,7 +480,8 @@ With a single goal running, you can leave out `--goal`.
   - idle GPUs that are holding memory
   - which agent submitted each job
 
-The main Compute tab shows the account queue. A session's Compute tab shows jobs linked by a recorded
+The main Compute tab shows the account queue. A session's Compute tab includes its interactive allocation
+when the step or agent footer identifies the job on that cluster. Other jobs are linked by a recorded
 submission or the most specific matching working folder. Jobs with ambiguous ownership appear only
 on the main dashboard.
 

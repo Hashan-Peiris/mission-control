@@ -613,7 +613,7 @@ def cmd_promote(uid):
 
 
 # ---------------------------------------------------------------- digest config
-def cmd_digest_config(local=False, login=None, probe=False):
+def cmd_digest_config(local=False, login=None, probe=False, node=False):
     watch, customs = [], []
     for p in contract_files() or [None]:
         c = parse_contract(p) if p else parse_contract(os.path.join(CONTRACT_DIR, "_none_.md"))
@@ -627,17 +627,18 @@ def cmd_digest_config(local=False, login=None, probe=False):
         if n not in watch:
             watch.append(n)
     g = CFG["goals"].strip()
-    sessions = ["*"] if (local or login or g in ("", "auto", "*")) else [x for x in re.split(r"[\s,]+", g) if x]
+    login_only = login and not node
+    sessions = ["*"] if (local or login_only or g in ("", "auto", "*")) else [x for x in re.split(r"[\s,]+", g) if x]
     cfg = {
         "tmux_sessions": sessions,
         "hours": CFG["hours"],
         "watch": watch,
         "param_files": CFG["param_files"],
-        "scan_roots": [] if (local or login) else CFG["scan_roots"],
+        "scan_roots": [] if (local or login_only) else CFG["scan_roots"],
         "scan_hours": CFG["scan_hours"],
         "scan_every_min": 30,
         "claude": True,
-        "label": LOCAL_NAME if local else ("login" if login else "node"),
+        "label": LOCAL_NAME if local else ("login" if login_only else "node"),
         "custom_metrics": customs,
         "msg_since": {v["path"]: {"epoch": v.get("epoch"), "seq": v.get("seq", 0)}
                       for v in (rjson(os.path.join(CONV_DIR, "index.json"), {}) or {}).values()
@@ -2686,19 +2687,28 @@ def session_slurm_evidence(goal):
     _, family = label_sessions(doc.get("sessions") or [])
     submitted = {str(ev["jobid"]): agent["label"] for agent in family for ev in agent.get("notable") or []
                  if ev.get("kind") == "submit" and ev.get("jobid")}
-    return {"roots": doc.get("goal_cwds") or [], "submitted": submitted}
+    return {"roots": doc.get("goal_cwds") or [], "submitted": submitted,
+            "allocation": doc["tmux"].get("slurm_job")}
+
+
+def login_cluster(node):
+    for name, alias in (("Rockfish", CFG["rf"]), ("Skipjack", CFG["sj"])):
+        if node and node in (alias, name.lower() + "-login"):
+            return name
 
 
 def attribute_slurm_jobs(goals, clusters):
-    """Attach a session to a scheduler row only when a submission or its working folder identifies one."""
+    """Link scheduler rows by interactive allocation, submission receipt or working folder."""
     cluster_roots = {c["name"]: {} for c in clusters}
-    receipts = {}
+    receipts, allocations = {}, {}
     for goal in goals:
         evidence = session_slurm_evidence(goal)
         goal["slurm_evidence"] = evidence
-        node = goal.get("node")
+        login = login_cluster(goal.get("node"))
+        if login and evidence.get("allocation"):
+            allocations.setdefault((login, evidence["allocation"]), set()).add(goal["key"])
         for cluster, roots in cluster_roots.items():
-            if node in LOGIN_HOSTS and node != cluster.lower() + "-login":
+            if login and login != cluster:
                 continue
             for path in evidence["roots"]:
                 if path and posixpath.isabs(path):
@@ -2729,6 +2739,13 @@ def attribute_slurm_jobs(goals, clusters):
                     if j.get("JobID") and posixpath.isabs(j.get("WorkDir") or "")}
         for row in rows:
             job = parent_id(row)
+            # An interactive step identifies the exact allocation on this cluster,
+            # even when salloc started elsewhere or accounting omitted WorkDir.
+            steps = allocations.get((c["name"], row.get("JobID")))
+            if steps:
+                row["_session"] = next(iter(steps)) if len(steps) == 1 else ""
+                row["_submitter"] = ""
+                continue
             wd = workdirs.get(row.get("JobID"), "")
             owners = next((roots[r] for r in by_depth if wd == r or wd.startswith(r + "/")), set())
             submitters = receipts.get(job, {}) if all_visible and len(clusters_by_id.get(job, ())) == 1 else {}
@@ -3197,7 +3214,7 @@ def analyze_goal(gdesc, shared):
     if node:
         load = (node.get("load") or [0])[0]
         ncpu = node.get("ncpu") or 1
-        shared_host = gnode in LOGIN_HOSTS or gnode == LOCAL_NAME   # a login node or this PC: not ours to keep busy
+        shared_host = login_cluster(gnode) or gnode == LOCAL_NAME   # a login node or this PC: not ours to keep busy
         if not paused and agent_up and not shared_host and load / ncpu < 0.05 and ncpu >= 8:
             flags.add("node:idle:" + gnode, "info", "compute", "%s CPUs are nearly idle (load %.1f of %d cores)" % (gnode, load, ncpu),
                       "Fine if all the work is in Slurm queues.")
@@ -4145,8 +4162,9 @@ def attach_cmd(s):
         return "tmux attach -t %s" % target
     route = os.environ.get("ROUTE_" + re.sub(r"[^A-Za-z0-9_]", "_", node)) or (
         os.environ.get("SAIPH_ROUTE") if node == os.environ.get("SAIPH_HOST") else "") or ("nested" if CFG["rf"] else "direct")
-    if node in LOGIN_HOSTS:
-        host = CFG["rf"] if node.startswith("rockfish") else CFG["sj"]
+    cluster = login_cluster(node)
+    if cluster:
+        host = CFG["rf"] if cluster == "Rockfish" else CFG["sj"]
         return "ssh -t %s tmux attach -t %s" % (host or node, target)
     if route == "direct" or not CFG["rf"]:
         return "ssh -t %s tmux attach -t %s" % (node, target)
@@ -4526,7 +4544,7 @@ def clean_conflict_copies():
 def update_auto_nodes(shared):
     """Nodes your connection script holds a shared connection to on the Rockfish login node become agent nodes automatically:
     candidates are probed by the next Slurm snapshot, and kept if they have a private address and answer on ssh."""
-    doc = (shared.get("logins", {}).get("rockfish-login") or {}).get("doc") or {}
+    doc = (shared.get("logins", {}).get("rockfish-login") or shared["nodes"].get(CFG["rf"]) or {}).get("doc") or {}
     if not doc.get("ok"):
         return
     sj_label = next((l for l in os.environ.get("SJ_TARGET", "").lower().split(".") if l and l != "login"), "skipjack")
@@ -7031,7 +7049,7 @@ def main():
         cmd_relay_run(a[1], a[2])
     elif a[0] == "digest-config":
         cmd_digest_config("--local" in a, a[a.index("--login") + 1] if "--login" in a and a.index("--login") + 1 < len(a) else None,
-                          "--probe" in a)
+                          "--probe" in a, "--node" in a)
     elif a[0] == "amend":
         if len(a) < 2:
             sys.exit("usage: mctl amend [--goal NAME] \"text\"")

@@ -1,5 +1,10 @@
 #!/bin/bash
 # mission-control: read-only Slurm snapshot for the current user. Small output, no writes.
+# Some sites add the Slurm tools to PATH only in login shells.
+if ! command -v squeue >/dev/null; then
+  queue=$(bash -lc 'type -P squeue' </dev/null 2>/dev/null | tail -1)
+  if [[ "$queue" = /* && -x "$queue" ]]; then export PATH="${queue%/*}:$PATH"; fi
+fi
 U="${USER:-$(whoami)}"
 S=$(date -d '-2 days' +%Y-%m-%dT%H:%M:%S 2>/dev/null)
 echo "### host"
