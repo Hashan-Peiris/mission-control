@@ -833,6 +833,7 @@ def page_html(v, nav, collected, M):
         M.HEAD_META, ("(%d) " % len(reds)) if reds else "", M.esc(c["name"]), M.CSS, CAMP_CSS, M.hide_css())]
     o.append(M.appbar(nav, "campaign:" + c["name"], "campaigns", False, collected))
     o.append("<main>" + M.reds_json())
+    o.append('<div id="hidden-bar" class="hbar" style="display:none"></div>')
     # header: what this is, how healthy, how fresh
     sub = []
     if st.get("campaign") and st["campaign"] != v["title"]:
@@ -853,8 +854,8 @@ def page_html(v, nav, collected, M):
     items = [x for x in v.get("items") or [] if x[0] in ("red", "amber")]
     infos = [x for x in v.get("items") or [] if x[0] == "info"]
     if items:
-        o.append('<section class="card"%s><h2>Needs you</h2>%s</section>' % (M.sec("c", "needs", "Needs you"), "".join(
-            '<div class="flag %s"><div class="t">%s</div>%s</div>' % (s, M.esc(t), ('<div class="d">%s</div>' % M.esc(d)) if d else "") for s, t, d in items)))
+        flags = [dict(sev=sev, title=title, detail=detail, key="campaign-" + title, action="") for sev, title, detail in items]
+        o.append(M.attention_html("c", flags, "".join(M.flag_html(f, bar=False, fold=len(flags) > 1) for f in flags)))
     else:
         o.append('<div class="quiet"><span class="dot"></span>Nothing needs you in this campaign right now.</div>')
     if infos:

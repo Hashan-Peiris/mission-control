@@ -20,14 +20,21 @@ lock you out of a cluster with failed logins and never needs your credentials.
 
 The screenshots below come from a made-up demo: a Codex agent computing elastic constants with VASP
 and a Claude Code agent fine-tuning a machine-learned potential, on one compute node. The pages follow
-your system's dark or light setting; these are dark.
+your system's dark or light setting. These examples use dark mode. The detailed evidence
+screenshots below show the earlier theme.
 
-**The dashboard.** What needs you across all sessions comes first: here, a question on the agent's
-screen you can answer with one tap, a rule change it asked for, an edit that broke the contract, and
-acceptance criteria it proposed. The **Sessions** tab lists sessions by host. **Compute** shows resources and watchdog items,
-and **Campaigns** appears when there are campaign cards. On a session page, **Overview** holds the latest
-messages and progress, **Compute** shows jobs and resources, **Review** holds criteria and contract
-checks, and **Activity** shows the timeline and tmux screen. Items that need you stay above the tabs.
+**The dashboard.** Open **Needs you** to review all outstanding items, then expand any item to see
+its evidence and actions. The count stays above the tabs even when the list is closed. **Agent usage**
+shows limits and reset times. Under **Sessions**, search by name, host or agent and filter for running
+sessions or those needing you. Choose a session name to open its page, **Chat** to go straight to its
+conversation, or **Details** for the last update, progress, model and other facts. For ended or
+unreachable sessions with saved messages, choose **History**. **Compute** shows
+resources and watchdog items. **Campaigns** appears when there are campaign cards.
+
+On a session page, **Open chat** goes to the full conversation. **Manage session** contains the
+terminal command and session controls. **Overview** holds the latest messages and progress,
+**Compute** shows jobs and resources, **Review** holds criteria and contract checks, and **Activity**
+shows the timeline and tmux screen. On campaign pages, expand **Needs you** to read the evidence.
 
 ![The dashboard](docs/img/overview.png)
 
@@ -59,7 +66,9 @@ and after, and buttons to check what it remembers, remind it, or pin the rules i
 summary folded in place and a box to message the agent as if you were at its terminal. The chat
 opens on the latest messages; earlier ones load by themselves as you scroll, and only a few hundred stay
 in the page at a time, so even very long chats scroll smoothly. **Latest** jumps back to the newest
-message. Search and the role filters cover the full conversation.
+message. Search covers the full history. Open **Filter** for message roles and chronological order.
+Role choices are saved for this session in the current browser tab. **Reset** restores the default
+roles, including hidden approval reviews. The browser remembers your preferred order across chats.
 
 ![The conversation](docs/img/conversation.png)
 
@@ -315,7 +324,7 @@ a short "Mission control" section to AGENTS.md (and `@AGENTS.md` to CLAUDE.md), 
 
 ## Session buttons
 
-Each session page has **Interrupt** (presses Esc: the agent stops what it is doing and waits),
+On an active tmux session page, open **Manage session** for **Interrupt** (presses Esc: the agent stops what it is doing and waits),
 **Copy terminal command** (the ssh/tmux command that opens the session in your own terminal) and
 **End session** (closes its tmux session after you type its name; the conversation stays in the agent's
 logs, so `codex resume` or `claude --resume` can continue it).

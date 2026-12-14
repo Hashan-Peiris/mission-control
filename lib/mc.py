@@ -1293,15 +1293,15 @@ def item_bar(f):
     return "".join(o)
 
 
-def flag_list_html(items):
+def flag_list_html(items, fold=False):
     """A section's items: open ones first, the ones you dismissed folded away below (Bring back undoes it)."""
     live = [f for f in items if not f.get("acked")]
     gone = [f for f in items if f.get("acked")]
-    o = [flag_html(f) for f in live]
+    o = [flag_html(f, fold=fold) for f in live]
     if gone:
         if not live:
             o.append('<div class="empty nothing">Nothing open.</div>')
-        o.append('<details class="fold dism"><summary>Dismissed (%d)</summary>%s</details>' % (len(gone), "".join(flag_html(f) for f in gone)))
+        o.append('<details class="fold dism"><summary>Dismissed (%d)</summary>%s</details>' % (len(gone), "".join(flag_html(f, fold=fold) for f in gone)))
     return "".join(o)
 
 
@@ -3846,7 +3846,9 @@ def md(text):
 
 CONV_JS = r"""
 (function(){
-var D=window.MC_CONV||[],L=document.getElementById('list'),Q=document.getElementById('q'),O=document.getElementById('order'),KEY=document.body.getAttribute('data-key');
+var D=window.MC_CONV||[],L=document.getElementById('list'),Q=document.getElementById('q'),KEY=document.body.getAttribute('data-key');
+var CTL=document.querySelector('.ctl'),CFW=document.querySelector('.cfw'),FB=document.getElementById('cf-btn'),FP=document.getElementById('cf-pop'),FN=document.getElementById('cf-n'),
+ RST=document.getElementById('cf-reset'),JUMP=document.getElementById('jump'),ORD=[].slice.call(document.querySelectorAll('input[name=corder]')),order='chat',shown=null;
 var ROLES=['agent','sub','user','task','event','review'],P=window.MCP;
 var NAME={agent:'Agent',sub:'Sub-agent',user:'You',task:'Task for',event:'Event',review:'Approval reviewer'},AV={agent:'A',task:'→',review:'✓'};
 var TEX={times:'×',cdot:'·',approx:'≈',le:'≤',leq:'≤',ge:'≥',geq:'≥',pm:'±',to:'→',rightarrow:'→',sim:'~',ne:'≠',neq:'≠',infty:'∞',
@@ -3871,7 +3873,7 @@ var dateFormat=new Intl.DateTimeFormat(undefined,{weekday:'long',month:'short',d
 var timeFormat=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
 function day(e){return dateFormat.format(e*1000);}
 function tm(e){return timeFormat.format(e*1000);}
-function who(m){var n=NAME[m.r]||m.r;if(m.r==='task')return n+' '+esc(m.w||'sub-agent');if(m.r==='agent'&&m.w&&m.w.indexOf('main (')===0)return n+' · earlier session';if(m.r==='sub'||(m.r==='agent'&&m.w&&m.w!=='main'))n+=' · '+esc(m.w);return n;}
+function who(m){var n=NAME[m.r]||m.r;if(m.r==='task')return n+' '+esc(m.w||'sub-agent');if(m.r==='agent'&&m.w&&m.w.indexOf('main (')===0)return n+' · earlier session';if(m.w&&(m.r==='sub'||(m.r==='agent'&&m.w!=='main')))n+=' · '+esc(m.w);return n;}
 function av(m){if(m.r==='sub')return 'S'+String(m.w||'').replace(/[^0-9]/g,'');return AV[m.r]||'?';}
 function on(r){var el=document.getElementById('f_'+(r==='compact'?'event':r));return !el||el.checked;}
 function idOf(m){return m.e+'|'+m.r+'|'+m.x.length+'|'+m.x.slice(0,60);}
@@ -3880,7 +3882,7 @@ function idOf(m){return m.e+'|'+m.r+'|'+m.x.length+'|'+m.x.slice(0,60);}
 // chat is. Search and the role filters still cover the whole history.
 var START=80,CHUNK=30,MAX=360,AHEAD=1500,items=[],first=0,end=0;
 var above=document.getElementById('chat-above'),below=document.getElementById('chat-below');
-function newestFirst(){return O.value==='new';}
+function newestFirst(){return order==='new';}
 function scrollEdge(top){window.scrollTo(0,top?0:document.documentElement.scrollHeight);}
 function keyOf(m){return m.pend?'p|'+m.pend.id+'|'+m.pend.st:idOf(m);}
 function atLatest(){
@@ -3893,12 +3895,12 @@ function one(i){var m=items[i],p=prevOf(i),d=day(m.e),a=' data-i="'+i+'"',h='';
  if(!p||day(p.e)!==d){h='<div class="day"'+a+'><span>'+d+'</span></div>';p=null;}
  if(m.r==='event')return h+'<div class="evt"'+a+'><span>'+inl(m.x)+' · '+tm(m.e)+'</span></div>';
  if(m.pend)return h+P.row(m.pend).replace('<div class="row','<div'+a+' class="row');
- if(m.r==='compact')return h+'<details class="cmp"'+a+'><summary>Context compacted · '+tm(m.e)+' · the agent carries on from this summary</summary><div class="mb">'+md(m.x)+'</div></details>';
+ if(m.r==='compact')return h+'<details class="cmp"'+a+'><summary>Context compacted · '+tm(m.e)+'</summary><p class="small mut">The agent carries on from this summary.</p><div class="mb">'+md(m.x)+'</div></details>';
  var cont=!!p&&!p.pend&&p.r!=='event'&&p.r!=='compact'&&p.r+'|'+(p.w||'')===m.r+'|'+(m.w||'')&&Math.abs(m.e-p.e)<600;
  var long=m.x.length>2200||m.x.split('\n').length>26;
  return h+'<div'+a+' class="row r-'+m.r+(cont?' cont':'')+'">'+(m.r==='user'?'':'<div class="av">'+av(m)+'</div>')+
   '<div class="bub">'+(cont?'':'<div class="mh"><span class="who">'+who(m)+'</span><span class="tm">'+tm(m.e)+'</span>'+(m.md?'<span class="mdl">'+esc(m.md)+'</span>':'')+'</div>')+
-  '<div class="mb'+(long?' clip':'')+'" title="'+tm(m.e)+'">'+md(m.x)+'</div>'+(long?'<button class="more">Show all</button>':'')+'</div></div>';}
+  '<div class="mb'+(long?' clip':'')+'" title="'+tm(m.e)+'">'+md(m.x)+'</div>'+(long?'<button type="button" class="more" aria-expanded="false">Show all</button>':'')+'</div></div>';}
 function html(a,b){var o=[],i;if(newestFirst())for(i=b-1;i>=a;i--)o.push(one(i));else for(i=a;i<b;i++)o.push(one(i));return o.join('');}
 function frag(h){var t=document.createElement('template');t.innerHTML=h;if(window.mcTermMark)window.mcTermMark(t.content);return t.content;}
 // Keep the line you are reading where it is on screen while messages are added or dropped around it.
@@ -3909,12 +3911,22 @@ function restore(p){if(!p)return;var el=p.el;
   if(i>=0)el=L.querySelector('[data-i="'+i+'"]'+(p.day?'.day':':not(.day)'))||L.querySelector('[data-i="'+i+'"]');}
  if(el){var d=el.getBoundingClientRect().top-p.t;if(d)window.scrollBy(0,d);}}
 function far(el){if(!el)return false;var r=el.getBoundingClientRect();return r.top>window.innerHeight*4+AHEAD||r.bottom<-(window.innerHeight*3+AHEAD);}
-function count(){var s=D.length.toLocaleString()+' messages';if(Q.value)s+=' · '+items.filter(function(m){return !m.pend;}).length.toLocaleString()+' match';document.getElementById('n').textContent=s;}
+function box(r){return document.getElementById('f_'+r);}
+function nHidden(){return ROLES.filter(function(r){var el=box(r);return el&&!el.checked&&el.defaultChecked;}).length;}
+function nChanged(){return ROLES.filter(function(r){var el=box(r);return el&&el.checked!==el.defaultChecked;}).length;}
+var fcN=-1;
+function fcounts(){if(fcN===D.length||!FP)return;fcN=D.length;var c={};D.forEach(function(m){var role=m.r==='compact'?'event':m.r;c[role]=(c[role]||0)+1;});
+ [].forEach.call(FP.querySelectorAll('b[data-r]'),function(b){b.textContent=(c[b.getAttribute('data-r')]||0).toLocaleString();});}
+function count(){var s=D.length.toLocaleString()+' messages',k=items.filter(function(m){return !m.pend;}).length.toLocaleString();
+ if(Q.value)s+=' · '+k+' match';else if(nHidden())s+=' · '+k+' shown';document.getElementById('n').textContent=s;fcounts();}
+var awayF=0;
+function away(){if(awayF||!JUMP)return;awayF=requestAnimationFrame(function(){awayF=0;JUMP.classList.toggle('away',items.length>0&&!atLatest());});}
+window.addEventListener('scroll',away,{passive:true});
 function sentinels(){var olderUp=!newestFirst(),moreOld=first>0,moreNew=end<items.length;
  function set(el,more,isOld,edge){el.hidden=!items.length||(!more&&!edge);el.disabled=!more;
   el.textContent=more?(isOld?'Loading earlier messages…':'Loading later messages…'):'Start of the conversation';}
- set(above,olderUp?moreOld:moreNew,olderUp,olderUp);set(below,olderUp?moreNew:moreOld,!olderUp,!olderUp);count();}
-function render(a,b){first=a;end=b;L.textContent='';
+ set(above,olderUp?moreOld:moreNew,olderUp,olderUp);set(below,olderUp?moreNew:moreOld,!olderUp,!olderUp);count();away();}
+function render(a,b){first=a;end=b;shown=order;L.textContent='';
  if(items.length)L.appendChild(frag(html(a,b)));else L.innerHTML='<div class="empty">No messages match.</div>';sentinels();}
 function latest(){render(Math.max(0,items.length-START),items.length);scrollEdge(newestFirst());}
 function drop(a,b){[].slice.call(L.querySelectorAll('[data-i]')).forEach(function(el){var i=+el.getAttribute('data-i');if(i>=a&&i<b)el.remove();});}
@@ -3922,8 +3934,10 @@ function older(){if(first<=0)return false;var a=Math.max(0,first-CHUNK),f=frag(h
  if(newestFirst())L.appendChild(f);else L.insertBefore(f,L.firstChild);first=a;
  if(end-first>MAX&&far(newestFirst()?L.firstElementChild:L.lastElementChild)){var c=Math.min(CHUNK,end-first-MAX+CHUNK);drop(end-c,end);end-=c;}
  restore(p);sentinels();return true;}
-function newer(){if(end>=items.length)return false;var b=Math.min(items.length,end+CHUNK),f=frag(html(end,b)),p=place();
- if(newestFirst())L.insertBefore(f,L.firstChild);else L.appendChild(f);end=b;
+function newer(){if(end>=items.length)return false;var b=Math.min(items.length,end+CHUNK),f=frag(html(end,b)),p=place(),top=end-1,dh;
+ if(newestFirst()){L.insertBefore(f,L.firstChild);   // the message that was on top now has a newer one above it: drop its day line if it is the same day
+  dh=top>=first?L.querySelector('.day[data-i="'+top+'"]'):null;if(dh&&day(items[top].e)===day(items[end].e))dh.remove();}
+ else L.appendChild(f);end=b;
  if(end-first>MAX&&far(newestFirst()?L.lastElementChild:L.firstElementChild)){var c=Math.min(CHUNK,end-first-MAX+CHUNK);drop(first,first+c);first+=c;}
  restore(p);sentinels();return true;}
 function near(el){if(el.hidden||el.disabled)return false;var r=el.getBoundingClientRect();return r.bottom>-AHEAD&&r.top<window.innerHeight+AHEAD;}
@@ -3945,22 +3959,47 @@ function refreshItems(follow){
   items=items.concat(P.list().map(function(x){return {e:x.e,r:'user',x:x.x,pend:x};}));
  }
  var ks=items.map(keyOf),a=old.length?ks.indexOf(old[0]):-1,b=a<0?-1:Math.min(items.length,a+old.length);
- if(a>=0&&a===first&&ks.slice(a,b).join('\n')===old.join('\n')){   // the same messages are on screen: add, don't redraw
+ // the same messages are on screen in the same order: add, don't redraw (a changed order must redraw, or the list keeps its old direction)
+ if(a>=0&&a===first&&shown===order&&ks.slice(a,b).join('\n')===old.join('\n')){
   end=b;if(follow){while(newer()){}scrollEdge(newestFirst());}else{sentinels();pump();}return;}
  if(follow||a<0){latest();return;}
  render(a,b);restore(p);pump();
 }
-L.addEventListener('click',function(ev){var b=ev.target.closest('.more');if(!b)return;var mb=b.previousElementSibling;var c=mb.classList.toggle('clip');b.textContent=c?'Show all':'Show less';});
+L.addEventListener('click',function(ev){var b=ev.target.closest('.more');if(!b)return;var mb=b.previousElementSibling,c=mb.classList.toggle('clip');
+ b.textContent=c?'Show all':'Show less';b.setAttribute('aria-expanded',String(!c));
+ if(c){var y=CTL?CTL.getBoundingClientRect().bottom:0,t=b.parentNode.getBoundingClientRect().top;if(t<y)window.scrollBy(0,t-y-12);}});   // collapsed from below: back to its start
 function resetView(){refreshItems(true);scrollEdge(newestFirst());}
 var tmr;Q.addEventListener('input',function(){clearTimeout(tmr);tmr=setTimeout(resetView,200);});
-try{var so=localStorage.getItem('mc.order');if(so)O.value=so;}catch(e){}
-O.addEventListener('change',function(){try{localStorage.setItem('mc.order',O.value);}catch(e){}resetView();});
-ROLES.forEach(function(r){var el=document.getElementById('f_'+r);if(el)el.addEventListener('change',function(){el.parentNode.classList.toggle('off',!el.checked);resetView();});});
-document.getElementById('jump').addEventListener('click',latest);
+// Filters and order: a small popover under the Filter button. Role choices last for this tab (reloads included); the order is kept in this browser.
+var FK='mc.conv.f:'+KEY;
+function marks(){var n=nHidden();if(FN){FN.hidden=!n;FN.textContent=n?String(n):'';}if(FB)FB.setAttribute('aria-label',n?'Filter, '+n+' hidden':'Filter');if(RST)RST.hidden=!nChanged();}
+function saveF(){var o={};ROLES.forEach(function(r){var el=box(r);if(el&&el.checked!==el.defaultChecked)o[r]=el.checked;});
+ try{if(nChanged())sessionStorage.setItem(FK,JSON.stringify(o));else sessionStorage.removeItem(FK);}catch(e){}}
+var fo={};try{fo=JSON.parse(sessionStorage.getItem(FK)||'{}')||{};}catch(e){}
+ROLES.forEach(function(r){var el=box(r);if(!el)return;el.checked=typeof fo[r]==='boolean'?fo[r]:el.defaultChecked;
+ el.addEventListener('change',function(){saveF();marks();resetView();});});
+function setOrder(v){order=v==='new'?'new':'chat';ORD.forEach(function(x){x.checked=x.value===order;});if(CTL)CTL.classList.toggle('nf',order==='new');}
+var so=null;try{so=localStorage.getItem('mc.order');}catch(e){}setOrder(so);
+ORD.forEach(function(x){x.addEventListener('change',function(){if(!x.checked)return;setOrder(x.value);try{localStorage.setItem('mc.order',order);}catch(e){}resetView();});});
+function popOpen(){return !!FP&&!FP.hidden;}
+function closePop(back){if(!popOpen())return;FP.hidden=true;FB.setAttribute('aria-expanded','false');if(back)FB.focus({preventScroll:true});}
+if(FB&&FP&&CFW){
+ FB.addEventListener('click',function(){if(popOpen()){closePop(false);return;}FP.hidden=false;FB.setAttribute('aria-expanded','true');
+  var f=FP.querySelector('input[type=checkbox],input:checked');if(f)f.focus({preventScroll:true});});
+ document.addEventListener('pointerdown',function(e){if(popOpen()&&!(e.target.closest&&e.target.closest('.cfw')))closePop(false);});
+ document.addEventListener('keydown',function(e){if(e.key!=='Escape'||!popOpen())return;var a=document.activeElement;e.preventDefault();closePop(!a||a===document.body||CFW.contains(a));});
+ CFW.addEventListener('focusout',function(e){if(popOpen()&&e.relatedTarget&&!CFW.contains(e.relatedTarget))closePop(false);});
+ var done=document.getElementById('cf-done');if(done)done.addEventListener('click',function(){closePop(true);});
+ if(RST)RST.addEventListener('click',function(){ROLES.forEach(function(r){var el=box(r);if(el)el.checked=el.defaultChecked;});saveF();marks();resetView();if(done)done.focus({preventScroll:true});});
+}
+marks();
+if(JUMP)JUMP.addEventListener('click',function(){latest();});
 function mine(){return D.filter(function(m){return m.r==='user';});}
 D.sort(function(a,b){return a.e-b.e;});
 if(P)P.seen(mine());
 resetView();
+// Account for the final toolbar height and any read-only warning before first paint.
+requestAnimationFrame(function(){scrollEdge(newestFirst());});
 var np=P?P.list().length:0;
 if(P)P.on(function(){
  var n=P.list().length,follow=n>np||atLatest();
@@ -3981,19 +4020,88 @@ CONV_CSS = """
 .hback{color:inherit;text-decoration:none}.hback:hover{text-decoration:underline;text-underline-offset:4px}
 .convpage .appbar{background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none}
 .chatpage{overflow-anchor:none}.chat-turn:not([hidden]){display:block;margin:10px auto;padding:4px 12px;border:none;background:none;color:var(--mut);font:inherit;font-size:12px;cursor:pointer}.chat-turn:disabled{cursor:default}
-.ctl{position:sticky;top:var(--abh,48px);z-index:10;background:var(--bg);
-padding:10px 0;display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-bottom:1px solid var(--line);margin-bottom:4px}
-.ctl input[type=search]{flex:1;min-width:200px;padding:8px 14px;border-radius:99px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:14px}
-.ctl select,.ctl button{padding:6px 12px;border-radius:99px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:13px}
-.chip{--c:var(--c-agent);display:inline-flex;align-items:center;gap:6px;font-size:12.5px;padding:4px 10px;border-radius:99px;border:1px solid var(--line);background:var(--card);cursor:pointer;user-select:none}
-.chip input{display:none}.chip .sq{width:10px;height:10px;border-radius:50%;background:var(--c)}.chip b{font-weight:600;color:var(--mut)}.chip.off{opacity:.45}.chip.off .sq{background:none;border:1px solid var(--c)}
-.chip.r-agent{--c:var(--c-agent)}.chip.r-sub{--c:var(--c-sub)}.chip.r-user{--c:var(--c-you)}.chip.r-task{--c:var(--c-task)}.chip.r-event{--c:var(--c-event)}.chip.r-review{--c:var(--c-review)}
-.composer{position:sticky;bottom:0;z-index:8;padding:16px 0 12px;background:linear-gradient(to bottom,transparent,var(--bg) 30%)}
-.composer .sendbox{margin:0;padding:10px 12px;border:1px solid var(--line);border-radius:20px;background:var(--card);box-shadow:0 6px 24px rgba(0,0,0,.16)}
-.composer .sendbox textarea{border:none;background:transparent;padding:6px 4px;min-height:40px}.composer .sendbox textarea:focus{outline:none}
-.composer #sendres{max-height:40vh;overflow:auto}
-@media (max-width:640px){.ctl{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.ctl::-webkit-scrollbar{display:none}
-.ctl input[type=search]{min-width:0;flex:0 0 150px}.ctl .chip,.ctl select,.ctl button{flex:none}.composer{padding-bottom:max(12px,env(safe-area-inset-bottom))}}
+/* one reading column: header, toolbar, messages and composer share its width */
+.convpage .chatpage{max-width:880px;padding-top:10px;padding-bottom:0}
+.convpage .chatpage>header{margin:0 0 4px;align-items:center}.convpage h1{font-size:18px;line-height:1.3}
+.convpage .hback{display:inline-flex;align-items:baseline;gap:8px;max-width:100%}.convpage .hba{color:var(--mut);font-weight:400}
+.convpage .chatpage>header .sub{margin-top:1px;font-size:12.5px;color:var(--mut)}
+.convpage .csr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* toolbar: search, Filter (popover) and Latest on one slim sticky row */
+.convpage .ctl{position:sticky;top:var(--abh,48px);z-index:12;display:flex;flex-wrap:nowrap;align-items:center;gap:6px;padding:8px 0;margin:0 0 2px;
+background:var(--bg);border-bottom:1px solid var(--line);overflow:visible}
+.convpage .cq{position:relative;flex:1 1 auto;min-width:0;display:flex;align-items:center;margin:0}.convpage .cq svg{position:absolute;left:12px;color:var(--faint);pointer-events:none}
+.convpage .ctl input[type=search]{flex:1 1 auto;width:100%;min-width:0;height:36px;margin:0;padding:0 12px 0 36px;border-radius:99px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;font-size:14px}
+.convpage .ctl input[type=search]::placeholder{color:var(--faint);opacity:1}
+.convpage .ctl input[type=search]:focus{outline:2px solid color-mix(in srgb,var(--c-you) 60%,transparent);outline-offset:0}
+.convpage .cfw{flex:none}
+.convpage .cbtn{flex:none;display:inline-flex;align-items:center;gap:6px;height:36px;margin:0;padding:0 13px;border-radius:99px;border:1px solid var(--line);background:var(--card);color:var(--fg);
+font:inherit;font-size:13px;line-height:1;white-space:nowrap;cursor:pointer}
+.convpage .cbtn svg{flex:none;color:var(--mut);transition:transform .15s}.convpage .cbtn:hover{border-color:color-mix(in srgb,var(--fg) 22%,transparent)}
+.convpage .cbtn[aria-expanded=true]{background:var(--bar)}
+.convpage .cbtn:focus-visible,.convpage .cbtn2:focus-visible,.convpage .cfo input:focus-visible,.convpage .more:focus-visible{outline:2px solid var(--c-you);outline-offset:2px}
+.convpage .cbadge{min-width:18px;height:18px;padding:0 5px;margin-right:-4px;border-radius:99px;background:var(--c-you);color:#fff;font-size:11px;font-weight:650;line-height:18px;text-align:center}
+.convpage .cbadge[hidden]{display:none}
+.convpage .ctl.nf #jump svg{transform:rotate(180deg)}
+.convpage #jump.away{color:color-mix(in srgb,var(--c-you) 70%,var(--fg));border-color:color-mix(in srgb,var(--c-you) 45%,transparent);background:color-mix(in srgb,var(--c-you) 9%,var(--card))}
+.convpage #jump.away svg{color:currentColor}
+.convpage .cpop{position:absolute;right:0;top:calc(100% + 6px);z-index:30;width:min(320px,100%);max-height:calc(100vh - var(--abh,48px) - 80px);max-height:calc(100dvh - var(--abh,48px) - 80px);
+overflow:auto;padding:10px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--fg);box-shadow:0 12px 32px rgba(10,14,40,.18)}
+.convpage .cpop[hidden]{display:none}
+.convpage .cfs{margin:0;padding:0;border:0;min-width:0}.convpage .cfs+.cfs{margin-top:8px;padding-top:10px;border-top:1px solid var(--line)}
+.convpage .cfs legend{padding:0 6px;margin-bottom:4px;font-size:11.5px;font-weight:600;color:var(--mut)}
+.convpage .cfo{--c:var(--c-agent);display:flex;align-items:center;gap:10px;min-height:36px;padding:0 6px;border-radius:8px;font-size:14px;cursor:pointer}
+.convpage .cfo:hover{background:color-mix(in srgb,var(--fg) 5%,transparent)}
+.convpage .cfo input{flex:none;width:16px;height:16px;margin:0;accent-color:var(--c);cursor:pointer}
+.convpage .cfl{flex:1;min-width:0}.convpage .cfo b{font-weight:500;font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
+.convpage .cfo.r-sub{--c:var(--c-sub)}.convpage .cfo.r-user{--c:var(--c-you)}.convpage .cfo.r-task{--c:var(--c-task)}.convpage .cfo.r-event{--c:var(--c-event)}.convpage .cfo.r-review{--c:var(--c-review)}
+.convpage .cord{display:flex;gap:2px;margin-top:2px;padding:3px;border-radius:10px;background:color-mix(in srgb,var(--fg) 6%,transparent)}
+.convpage .cord label{position:relative;flex:1;min-width:0}
+.convpage .cord input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.convpage .cord span{display:block;padding:6px 8px;border-radius:8px;text-align:center;font-size:13px;color:var(--mut);white-space:nowrap}
+.convpage .cord input:checked+span{background:var(--card);color:var(--fg);font-weight:600;box-shadow:0 1px 3px rgba(10,14,40,.14)}
+.convpage .cord input:focus-visible+span{outline:2px solid var(--c-you);outline-offset:1px}
+.convpage .cff{display:flex;justify-content:flex-end;gap:6px;margin-top:10px}
+.convpage .cbtn2{font:inherit;font-size:13px;padding:6px 14px;border-radius:99px;border:1px solid var(--line);background:none;color:var(--fg);cursor:pointer}
+.convpage .cbtn2[hidden]{display:none}.convpage .cdone{background:var(--c-you);border-color:transparent;color:#fff}
+/* messages: quiet bubbles, colour kept for names and avatars */
+.convpage .chat{max-width:none}
+.convpage .row{align-items:flex-start;gap:10px;margin:16px 0}.convpage .row.cont{margin-top:4px}
+.convpage .av{width:28px;height:28px;margin-top:1px;font-size:11px}
+.convpage .bub{max-width:min(85%,720px);padding:9px 14px 10px;border-radius:6px 18px 18px 18px;box-shadow:none}
+.convpage .row:not(.r-user) .bub{background:color-mix(in srgb,var(--c) 5%,var(--card));border:1px solid color-mix(in srgb,var(--c) 14%,var(--line))}
+.convpage .r-user .bub{max-width:min(78%,640px);border-radius:18px 6px 18px 18px}
+.convpage .bub .mh{gap:8px;margin-bottom:2px;font-size:12px}.convpage .bub .who{font-weight:600}.convpage .row:not(.r-user) .bub .tm{color:var(--faint)}
+.convpage .row:not(.r-user) .mb pre{margin:8px 0;padding:10px 12px;border:0;border-radius:8px;background:color-mix(in srgb,var(--fg) 5%,transparent);font-size:12.5px;line-height:1.5;max-height:420px}
+.convpage .more{margin-top:8px;padding:3px 12px;font:inherit;font-size:12px}
+.convpage .row:not(.r-user) .more{border-color:color-mix(in srgb,var(--c) 30%,var(--line));color:color-mix(in srgb,var(--c) 70%,var(--fg))}
+.convpage .day{align-items:center;gap:12px;margin:26px 0 10px}.convpage .day:before,.convpage .day:after{content:"";flex:1;height:1px;background:var(--line)}
+.convpage .day span{padding:0;border:0;background:none;font-size:12px;font-weight:600;letter-spacing:.02em;text-transform:none;color:var(--mut)}
+.convpage .evt{justify-content:center;margin:12px 0}.convpage .evt:before,.convpage .evt:after{content:none}
+.convpage .evt span{max-width:100%;padding:0 8px;background:none;color:var(--mut);text-align:center}
+.convpage .evt span:before{content:"";display:inline-block;width:6px;height:6px;margin-right:8px;border-radius:50%;background:var(--c-event);vertical-align:middle}
+.convpage details.cmp{max-width:620px;margin:14px auto;padding:6px 12px;border:1px dashed var(--line);border-radius:12px}
+.convpage details.cmp>summary{color:var(--mut);font-weight:500;font-size:12px}
+/* composer: one compact sticky box, Send beside the text */
+.convpage .composer{position:sticky;bottom:0;z-index:8;padding:10px 0 max(10px,env(safe-area-inset-bottom));background:linear-gradient(to bottom,transparent,var(--bg) 12px)}
+.convpage .composer .sendbox{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:0 8px;margin:0;padding:6px 6px 6px 16px;border:1px solid var(--line);border-radius:22px;
+background:var(--card);box-shadow:0 4px 18px rgba(10,14,40,.08)}
+.convpage .composer .sendbox:focus-within{border-color:color-mix(in srgb,var(--c-you) 55%,var(--line));box-shadow:0 0 0 3px color-mix(in srgb,var(--c-you) 18%,transparent),0 4px 18px rgba(10,14,40,.08)}
+.convpage .composer .sendbox textarea{grid-area:1/1;width:100%;min-height:0;max-height:min(220px,32vh);margin:0;padding:7px 0;border:0;border-radius:0;background:transparent;color:var(--fg);
+font:inherit;font-size:15px;line-height:1.45;resize:none;outline:none}
+.convpage .composer .sendbox textarea::placeholder{color:var(--faint);opacity:1}
+.convpage .composer .sendrow{display:contents}.convpage .composer .sendbtn{grid-area:1/2;align-self:end;height:36px;padding:0 18px}
+.convpage .composer #sendres{grid-column:1/-1;max-height:30vh;overflow:auto;padding-right:10px}.convpage .composer #sendres:empty{display:none}
+.convpage .composer #sendres>:first-child{margin-top:4px}
+.convpage .composer .sendrow #sendhint{grid-column:1/-1;grid-row:2;padding:2px 10px 1px 0;overflow-wrap:anywhere;font-size:12px;line-height:1.35;color:var(--mut)}
+.convpage .composer #sendhint .send-target{color:var(--fg);font-weight:600;overflow-wrap:anywhere}
+.convpage .composer textarea:disabled~.sendrow #sendhint{position:static;grid-column:1/-1;width:auto;height:auto;margin:0;padding:4px 10px 4px 0;overflow:visible;clip-path:none;white-space:normal;font-size:12.5px}
+@media (max-width:640px){.convpage .chatpage{padding-top:6px}.convpage h1{font-size:17px}
+.convpage .ctl input[type=search],.convpage .composer .sendbox textarea{font-size:16px}
+.convpage .row{gap:8px;margin:14px 0}.convpage .av{width:24px;height:24px;font-size:10px}
+.convpage .bub{max-width:calc(100% - 32px);padding:8px 12px 9px}.convpage .r-user .bub{max-width:88%}
+.convpage .composer .sendbox{padding-left:14px;border-radius:20px}.convpage .composer .sendbtn{padding:0 14px}}
+@media (max-width:420px){.convpage .cbl{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.convpage .cbtn{padding:0 11px}}
+@media (prefers-reduced-motion:reduce){.convpage .cbtn svg{transition:none}}
 """
 ROLE_CHIPS = [("agent", "Agent"), ("sub", "Sub-agents"), ("user", "You"), ("task", "Tasks for sub-agents"), ("event", "Events"), ("review", "Approval reviews")]
 
@@ -4049,6 +4157,7 @@ function scan(){els=[].slice.call(document.querySelectorAll('[data-sec]'));els.f
  b.addEventListener('click',function(ev){ev.preventDefault();ev.stopPropagation();H[el.getAttribute('data-sec')]=el.getAttribute('data-label');save();apply();});
  var host=el.tagName==='DETAILS'?el.querySelector('summary'):el;if(host)host.appendChild(b);});apply();}
 function apply(){var hid=[];els.forEach(function(el){var h=!!H[el.getAttribute('data-sec')];el.style.display=h?'none':'';if(h)hid.push(el);});
+ if(window.mcFilterSessions)window.mcFilterSessions();
  var bar=document.getElementById('hidden-bar');if(!bar)return;
  if(!hid.length){bar.style.display='none';bar.innerHTML='';return;}
  bar.style.display='';bar.innerHTML='<span class="mut">Hidden here:</span>'+hid.map(function(el){return '<button type="button" data-k="'+esc(el.getAttribute('data-sec'))+'" title="Show it again">'+esc(el.getAttribute('data-label'))+' ↺</button>';}).join('')+(hid.length>1?'<button type="button" data-k="*">Show all</button>':'');}
@@ -4143,7 +4252,9 @@ def appbar(nav, cur=None, where="root", conv=False, collected=None):
         switcher = '<span class="small mut">no agent sessions found</span>'
     newb = ('<button class="pill newb" id="mc-new" type="button" aria-label="New session" title="Start a new agent session in tmux">'
             '+ New<span class="new-tail"> session</span></button>' if LAUNCH.get("hosts") else "")
-    return ('<div class="appbar"><div class="in"><a class="brand" href="%s"><i></i><span>Mission control</span></a>'
+    return ('<div class="appbar"><div class="in"><a class="brand" href="%s"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8">'
+            '<circle cx="12" cy="12" r="8.4"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/>'
+            '<path d="M12 0v6m0 12v6M0 12h6m12 0h6"/></svg><span>Mission Control</span></a>'
             '<nav class="sw" aria-label="Sessions and campaigns">%s</nav>%s%s</div>'
             '<nav class="pin-overflow" aria-label="Additional pinned shortcuts" hidden></nav>'
             '<span class="nav-sr" id="pin-help">Drag to reorder. On a touch screen, drag the grip. '
@@ -4389,21 +4500,37 @@ def write_conv_data(gkey, msgs):
 
 def write_conv_page(snap, nav):
     gkey, gname, cv = snap["key"], snap["session"], snap.get("conv") or {}
-    counts = cv.get("counts") or {}
-    chips = "".join('<label class="chip r-%s%s"><input type="checkbox" id="f_%s"%s><span class="sq"></span>%s <b>%s</b></label>' % (
-        r, "" if r != "review" else " off", r, "" if r == "review" else " checked", lab, "{:,}".format(counts[r]))
+    counts = dict(cv.get("counts") or {})
+    counts["event"] = counts.get("event", 0) + counts.get("compact", 0)
+
+    def icon(d):
+        return ('<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+                'stroke-linejoin="round" aria-hidden="true" focusable="false">%s</svg>' % d)
+    # role checkboxes (only roles this chat has); Approval reviews start hidden
+    opts = "".join('<label class="cfo r-%s"><input type="checkbox" id="f_%s"%s><span class="cfl">%s</span><b data-r="%s">%s</b></label>' % (
+        r, r, "" if r == "review" else " checked", esc(lab), r, "{:,}".format(counts[r]))
         for r, lab in ROLE_CHIPS if counts.get(r))
+    toolbar = ('<div class="ctl"><label class="cq"><span class="csr">Search the conversation</span>%s'
+               '<input id="q" type="search" placeholder="Search messages" autocomplete="off" spellcheck="false" enterkeyhint="search"></label>'
+               '<div class="cfw"><button type="button" class="cbtn" id="cf-btn" aria-expanded="false" aria-controls="cf-pop">%s<span class="cbl">Filter</span>'
+               '<span class="cbadge" id="cf-n" aria-hidden="true" hidden></span></button>'
+               '<div class="cpop" id="cf-pop" hidden>%s<fieldset class="cfs"><legend>Order</legend><div class="cord">'
+               '<label><input type="radio" name="corder" value="chat" checked><span>Oldest first</span></label>'
+               '<label><input type="radio" name="corder" value="new"><span>Newest first</span></label></div></fieldset>'
+               '<div class="cff"><button type="button" class="cbtn2" id="cf-reset" hidden>Reset</button>'
+               '<button type="button" class="cbtn2 cdone" id="cf-done">Done</button></div></div></div>'
+               '<button type="button" class="cbtn" id="jump" title="Jump to the latest message">%s<span>Latest</span></button></div>') % (
+        icon('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>'), icon('<path d="M4 7h16M7 12h10M10 17h4"/>'),
+        '<fieldset class="cfs"><legend>Show</legend>%s</fieldset>' % opts if opts else "", icon('<path d="M12 5v14M6 13l6 6 6-6"/>'))
     scripts = "".join('<script src="conv/%s/%s.js"></script>' % (esc(gkey), esc(d)) for d in cv.get("days") or [])
     page = ('<!doctype html><html lang="en"><head>%s<title>%s \u00b7 conversation</title><style>%s%s</style></head><body class="convpage" data-key="%s" style="%s">%s<main class="chatpage">'
-            '<header><div><h1><a class="hback" href="%s.html" title="Back to the session page">%s</a></h1><p class="sub">%s on %s \u00b7 <span id="n"></span> \u00b7 new messages appear by themselves when opened with mctl</p></div>'
-            '<a class="np" href="%s.html">\u2190 Session page</a></header>'
-            '<div class="ctl"><input id="q" type="search" placeholder="Search the conversation">%s'
-            '<select id="order"><option value="chat">Chat order</option><option value="new">Newest first</option></select><button id="jump">Latest</button></div>'
+            '<header><div><h1><a class="hback" href="%s.html" title="Back to the session page"><span class="hba" aria-hidden="true">\u2190</span>%s</a></h1>'
+            '<p class="sub">%s on %s \u00b7 <span id="n"></span></p></div></header>%s'
             '<button type="button" class="chat-turn" id="chat-above" hidden></button><div id="list" class="chat"></div>'
             '<button type="button" class="chat-turn" id="chat-below" hidden></button><div class="composer">%s</div></main>%s<script>%s</script>%s</body></html>') % (
         HEAD_META, esc(gname), CSS, CONV_CSS, esc(gkey), hue(gkey), appbar(nav, gkey, "goals", True, snap.get("collected")), esc(gkey), esc(gname),
         esc((snap["goal"].get("agent_kind") or "agent").capitalize()), esc(LOGIN_HOSTS.get(snap.get("node_name"), snap.get("node_name") or "?")),
-        esc(gkey), chips, send_box(snap, compact=True), scripts + PEND_JS + terms_json(dict(snap, key=gkey)), CONV_JS, SEND_JS + REFRESH_JS + TOOLS_JS + TERMS_JS)
+        toolbar, send_box(snap, compact=True), scripts + PEND_JS + terms_json(dict(snap, key=gkey)), CONV_JS, SEND_JS + REFRESH_JS + TOOLS_JS + TERMS_JS)
     fp = os.path.join(MC_DIR, "goals", gkey + ".conversation.html")
     if rd(fp) != page:
         with open(fp, "w", encoding="utf-8") as f:
@@ -4824,19 +4951,33 @@ def session_card(g):
     gray = g["unreachable"] or g["ended"]
     stxt, scls = session_state(g.get("g") or {}, g.get("fkeys"), g["unreachable"], g["ended"], g["node"], g.get("last_seen"))
     sev = "gray" if gray else {"red": "red", "amber": "amber"}.get(g["sev"], "")
-    o = ['<a class="scard %s" style="%s" href="goals/%s.html"%s><div class="sh"><span class="dot %s"></span><span class="sn" title="%s">%s</span>%s</div>' % (
-        sev, hue(g["key"]), esc(g["key"]), sec("o", "s:" + g["key"], "Session " + g["name"]), sev, esc(g["name"]), esc(g["name"]), kind_badge(g.get("kind")))]
-    o.append('<div class="st %s">%s%s</div>' % (scls, esc(stxt), ('<span class="ago"> \u00b7 active %s</span>' % esc(ago(g["last"]))) if g.get("last") and not gray else ""))
+    label = "History" if gray else "Chat"
+    chat = ('<a class="chat-link" href="goals/%s" aria-label="%s for %s">%s %s</a>' %
+            (esc(g["conv"]), label, esc(g["name"]), CHAT_ICON, label)) if g.get("conv") else ""
+    last = ago(g["last"]) if g.get("last") and not gray else ""
+    show_last = last and not stxt.startswith(("Idle", "Silent", "Sleeping"))
+    o = ['<article class="scard %s" style="%s" data-running="%d" data-attention="%d"%s>' % (
+        sev, hue(g["key"]), int(bool(g["running"]) and not gray), int(bool(g.get("attention"))),
+        sec("o", "s:" + g["key"], "Session " + g["name"]))]
+    o.append('<div class="session-line"><a class="session-link" href="goals/%s.html">'
+             '<div class="sh"><span class="dot %s"></span><span class="sn" title="%s">%s</span>%s</div>'
+             '<div class="st %s">%s%s</div></a>' % (
+                 esc(g["key"]), sev, esc(g["name"]), esc(g["name"]), kind_badge(g.get("kind")), scls, esc(stxt),
+                 ('<span class="ago"> · active %s</span>' % esc(last)) if show_last else ""))
+    info = []
+    if last and not show_last:
+        info.append('<div class="small mut">Last active %s</div>' % esc(last))
     if g.get("title") and g["title"] != g["name"]:
-        o.append('<div class="obj" title="%s">%s</div>' % (esc(trunc(g["title"], 600)), esc(trunc(g["title"], 160))))
+        info.append('<div class="obj">%s</div>' % esc(trunc(g["title"], 600)))
     w, we = g.get("latest_words"), g.get("latest_epoch")
     if w and len(w) < 200 and g.get("latest_update"):
         w, we = g["latest_update"], g.get("latest_update_epoch") or we
     if w:
-        o.append('<div class="words"><div class="wt"><span class="mut">%s \u00b7</span> %s</div></div>' % (esc(ago(we)), esc(trunc(re.sub(r"[*`#]", "", w).replace("\n", " "), 420))))
+        info.append('<div class="words"><span class="mut">%s ·</span> %s</div>' %
+                    (esc(ago(we)), esc(trunc(re.sub(r"[*#]", "", w).replace("\n", " "), 420))))
     pb = g.get("progress")
     if pb and not gray:
-        o.append(progress_line(pb, g.get("has_noprog")))
+        info.append(progress_line(pb, g.get("has_noprog")))
     meta = []
     if g.get("context_left") is not None:
         meta.append('<b class="%s">%d%%</b> context free' % ("warn-t" if g["context_left"] <= 15 else "", g["context_left"]))
@@ -4853,15 +4994,58 @@ def session_card(g):
         meta.append("<b>%s</b> messages" % "{:,}".format(g["conv_count"]))
     if g.get("model"):
         meta.append(esc(" ".join(x for x in (g["model"], g.get("effort")) if x)))
-    cnt = "".join((('<span class="cnt red">%d</span>' % g["reds"]) if g["reds"] else "", ('<span class="cnt amber">%d</span>' % g["ambers"]) if g["ambers"] else ""))
-    if gray:   # ended or unreachable: Remove takes it off the dashboard until the session is seen again
-        cnt = ('<span class="cacts rmv" data-ckey="%s"><button type="button" class="lnk" data-cop="forget" data-cconfirm="%s">Remove</button></span>' % (
-            esc(g["key"]), esc(forget_confirm(g["name"], g["unreachable"])))) + cnt
-    o.append('<div class="meta"><span class="facts">%s</span>%s</div>' % (" \u00b7 ".join(meta), cnt))
-    if g.get("top") and not gray:
-        o.append('<div class="topf %s" title="%s">%s</div>' % ("red" if g["reds"] else "amber" if g["ambers"] else "", esc(g["top"]), esc(trunc(g["top"], 140))))
-    o.append("</a>")
+    badges = "".join('<span class="cnt %s" title="%d %s flags"><span class="dot %s"></span>%d<span class="nav-sr"> %s flags</span></span>' %
+                      (color, g[color + "s"], color, color, g[color + "s"], color)
+                      for color in ("red", "amber") if g[color + "s"])
+    top = g.get("top") if not gray else ""
+    if top:
+        info.append('<div class="topf %s">%s</div>' % (sev, esc(top)))
+    if meta:
+        info.append('<div class="meta"><span class="facts">%s</span></div>' % " · ".join(meta))
+    if gray:
+        info.append('<span class="cacts rmv" data-ckey="%s"><button type="button" class="lnk" data-cop="forget" data-cconfirm="%s">Remove</button></span>' %
+                    (esc(g["key"]), esc(forget_confirm(g["name"], g["unreachable"]))))
+    peek = top
+    if stxt.startswith("Silent") and peek.startswith("Main agent silent"):
+        peek = ""
+    peek = peek or (pb or {}).get("short") or g.get("title") or w or ""
+    o.append('<div class="glance" title="%s">%s</div><div class="signals">%s</div>%s</div>' %
+             (esc(trunc(peek, 420)), esc(trunc(peek, 150)), badges, chat))
+    if info:
+        o.append('<details class="session-info" data-fold="session-%s"><summary>Details<span class="nav-sr"> for %s</span></summary>%s</details>' %
+                 (esc(g["key"]), esc(g["name"]), "".join(info)))
+    o.append('</article>')
     return "".join(o)
+
+
+CHAT_ICON = ('<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" '
+             'stroke-linejoin="round"><path d="M5 3h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H9l-5 3v-3a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3Z"/></svg>')
+
+
+def attention_html(scope, items, body):
+    """One persistent summary above the tabs. Expanded flags stay directly in their section for Dismiss."""
+    live = [f for f in items if not f.get("acked")]
+    totals = [(sev, sum(f["sev"] == sev for f in live)) for sev in ("red", "amber")]
+    counts = "".join('<span class="attention-count %s">%d %s</span>' % (sev, n, sev) for sev, n in totals if n)
+    questions = sum(bool(f.get("q")) for f in live)
+    requests = sum(bool(f.get("prop")) for f in live)
+    hint = " · ".join(x for x in (
+        "%d awaiting a reply" % questions if questions else "",
+        ("%d agent request%s" % (requests, "" if requests == 1 else "s")) if requests else "") if x)
+    if len(live) == 1 and not questions:
+        hint = live[0]["title"]
+    return ('<details class="attention"%s><summary><strong>Needs you <span class="attention-total">%d</span></strong>'
+            '<span class="attention-counts">%s</span><span class="attention-hint">%s</span></summary>'
+            '<section aria-label="Needs you">%s</section></details>') % (
+                sec(scope, "needs"), len(live), counts, esc(hint), body)
+
+
+def session_filters():
+    return ('<div class="session-filters" hidden><input type="search" aria-label="Search sessions by name, host or agent" '
+            'id="session-search" placeholder="Find sessions…">'
+            '<select id="session-filter" aria-label="Filter sessions"><option value="">All sessions</option>'
+            '<option value="running">Running</option><option value="attention">Needs you</option></select>'
+            '<span id="session-count" role="status"></span></div>')
 
 
 def render_overview(ov):
@@ -4876,42 +5060,41 @@ def render_overview(ov):
     for g in goals:
         if g["node"] not in hosts_with:
             hosts_with.append(g["node"])
-    live = [g for g in goals if not g["unreachable"] and not g["ended"]]
-    chips = "".join('<span class="hc" title="%s"><span class="dot %s"></span>%s</span>' % (
-        esc(h.get("detail") or ""), "" if h["ok"] else "red", esc(h["name"])) for h in ov["hosts"])
-    o.append('<header class="ovh"><div><p class="ovsum"><b>%d agent session%s</b> running on %s%s</p>%s</div><div class="chips">%s'
-             '<button type="button" class="pill bell" id="mc-bell" title="Desktop alerts for new red items while a mission control page is open">'
-             'Alerts off</button></div></header>' % (
-        len(live), "" if len(live) == 1 else "s", esc(", ".join(LOGIN_HOSTS.get(h, h) for h in hosts_with)) or "no hosts",
-        (" \u00b7 <b class='bad-t'>%d need%s you</b>" % (len(needs), "s" if len(needs) == 1 else "")) if needs else "",
-        usage_html(LAUNCH.get("usage")) if LAUNCH else "", chips))
+    live = [g for g in goals if g["running"] and not g["unreachable"] and not g["ended"]]
+    active_hosts = {g["node"] for g in live}
+    chips = "".join('<span class="hc" title="%s"><span class="dot %s"></span>%s%s</span>' % (
+        esc(h.get("detail") or ""), "" if h["ok"] else "red", esc(h["name"]), "" if h["ok"] else " offline") for h in ov["hosts"])
+    usage = usage_html(LAUNCH.get("usage")) if LAUNCH else ""
+    jobs = sum(r["running"] for r in ov["resources"])
+    pending = sum(r["pending"] for r in ov["resources"])
+    queue = (" · %d job%s running · %d pending" % (jobs, "" if jobs == 1 else "s", pending)) if ov["resources"] else ""
+    if any(not r.get("ok", True) for r in ov["resources"]):
+        queue = " · Incomplete job data"
+    o.append('<header class="ovh"><div><h1>Overview</h1><p class="ovsum"><b>%d running session%s</b> on %d host%s%s</p></div>'
+             '<div class="chips">%s<button type="button" class="pill bell" id="mc-bell" '
+             'title="Desktop alerts for new red items while a mission control page is open">Alerts off</button></div></header>' % (
+                 len(live), "" if len(live) == 1 else "s", len(active_hosts), "" if len(active_hosts) == 1 else "s", queue, chips))
+    if usage:
+        o.append('<details class="quota" data-fold="usage"><summary>Agent usage%s</summary>%s</details>' %
+                 (' <span class="bad-t">Low or exhausted</span>' if 'class="bad-t"' in usage else "", usage))
     o.append('<div id="hidden-bar" class="hbar" style="display:none"></div>')
     if needs:
-        o.append('<section class="card"%s><h2>Needs you</h2>' % sec("o", "needs"))
-        for i, f in enumerate(needs[:20]):
-            if i == 4:
-                o.append("<details style='border:none;padding:0;margin:4px 0 0;box-shadow:none'><summary class='small'>%d more</summary>" % (len(needs[:20]) - 4))
-            h = flag_html(f, bar="mini")
-            if f.get("goal"):
-                h = '<a class="gc" href="goals/%s.html">%s</a>' % (esc(f["goal"]), h)
-            o.append(h)
-        if len(needs[:20]) > 4:
-            o.append("</details>")
-        o.append("</section>")
+        o.append(attention_html("o", needs, "".join(flag_html(f, bar="mini", fold=True) for f in needs)))
     else:
         o.append('<div class="quiet"><span class="dot"></span>Nothing needs you right now.</div>')
-    sessions = []
+    sessions = [session_filters()] if goals else []
     if not goals:
         sessions.append('<div class="card"><div class="empty">No Codex or Claude session is running on the hosts mission control can see.</div></div>')
+    attention = {f.get("goal") or f.get("gkey") for f in needs}
     for h in hosts_with:
         hg = [g for g in goals if g["node"] == h]
         nd = (ov.get("nodes") or {}).get(h) or {}
         extra = ""
         if nd.get("ncpu"):
             extra = " \u00b7 load %.0f of %d cores" % ((nd.get("load") or [0])[0], nd["ncpu"])
-        sessions.append('<div%s><div class="hosth"><b>%s</b>%d session%s%s</div><div class="sgrid">' % (
+        sessions.append('<div class="host-group"%s><div class="hosth"><b>%s</b>%d session%s%s</div><div class="session-list">' % (
             sec("o", "host:" + h, "All sessions on " + LOGIN_HOSTS.get(h, h)), esc(LOGIN_HOSTS.get(h, h)), len(hg), "" if len(hg) == 1 else "s", esc(extra)))
-        sessions.extend(session_card(g) for g in hg)
+        sessions.extend(session_card(dict(g, attention=g["key"] in attention)) for g in hg)
         sessions.append("</div></div>")
     if ov["others"]:
         sessions.append("<details" + sec("o", "others") + "><summary>Other agent logs seen recently (not running now): %d</summary><table><tr><th>Host</th><th>Kind</th><th>Last active</th><th>Calls</th><th>Folder</th></tr>" % len(ov["others"]))
@@ -4935,8 +5118,8 @@ def render_overview(ov):
             sys.stderr.write("campaign cards: %s\n" % e)
     o.append(page_tabs("Dashboard sections", tabs))
     hs = " \u00b7 ".join('%s <span style="color:var(--%s)">%s</span>' % (esc(h["name"]), "grn" if h["ok"] else "red", "ok" if h["ok"] else "down") for h in ov["hosts"])
-    o.append('<footer><div>%s</div><div>Collected %s, every %d min. Sessions are found by themselves (tmux or not) on the watched nodes, the login nodes and this PC.</div>'
-             '<div>Mission control types into a session only when you press a button%s. Press a block\u2019s \u00d7 to hide it here; <span class="mono">mctl hide NAME</span> hides it everywhere.%s</div></footer></main>%s</body></html>' % (
+    o.append('<footer><details class="about" data-fold="about"><summary>Collection and dashboard controls</summary><div>%s</div><div>Collected %s, every %d min. Sessions are found by themselves (tmux or not) on the watched nodes, the login nodes and this PC.</div>'
+             '<div>Mission control types into a session only when you press a button%s. Press a block\u2019s \u00d7 to hide it here; <span class="mono">mctl hide NAME</span> hides it everywhere.%s</div></details></footer></main>%s</body></html>' % (
                  hs, esc(time.strftime("%Y-%m-%d %H:%M", time.localtime(ov["collected"]))) if ov.get("collected") else "never", CFG["interval"], never_note(), hidden_note(), HIDE_JS + REFRESH_JS + TOOLS_JS))
     return "\n".join(o)
 
@@ -5017,7 +5200,7 @@ a{color:var(--blu)}main{max-width:1120px;margin:0 auto;padding:18px 18px 48px}h1
 .sub{color:var(--mut);font-size:13px;margin:3px 0 0}header{display:flex;justify-content:space-between;gap:14px;align-items:flex-start;margin:6px 0 16px}
 .appbar{position:sticky;top:0;z-index:20;background:var(--card);border-bottom:1px solid var(--line);box-shadow:var(--shadow)}
 .appbar .in{max-width:1120px;margin:0 auto;padding:0 18px;height:48px;display:flex;align-items:center;gap:14px}
-.brand{font-weight:700;font-size:14px;color:var(--fg);text-decoration:none;white-space:nowrap;display:flex;align-items:center;gap:7px}.brand span{display:inline}.brand i{width:10px;height:10px;border-radius:3px;background:var(--pur);display:inline-block;transform:rotate(45deg)}
+.brand{font-weight:700;font-size:14px;color:var(--fg);text-decoration:none;white-space:nowrap;display:flex;align-items:center;gap:7px}.brand span{display:inline}
 .sw{flex:1;min-width:0;display:flex;align-items:center;gap:10px;white-space:nowrap}
 .sw [hidden]{display:none!important}
 .shortcuts{display:flex;flex:1;min-width:0;align-items:center;gap:6px;overflow:hidden}
@@ -5126,39 +5309,25 @@ header{flex-direction:column}.chips{justify-content:flex-start}.ctl{flex-wrap:no
 .mh{display:flex;align-items:baseline;gap:8px;margin-bottom:2px;font-size:12.5px}.who{color:var(--c);font-weight:650}.mh .tm{color:var(--mut)}
 .clip{max-height:340px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 75%,transparent);mask-image:linear-gradient(#000 75%,transparent)}
 .card .mb.clip{max-height:620px}.more{margin-top:6px;background:none;border:1px solid var(--line);color:var(--c);border-radius:99px;padding:2px 12px;font-size:12px;cursor:pointer}
-.scard{display:block;text-decoration:none;color:inherit;background:var(--card);border:1px solid var(--line);border-left:5px solid var(--grn);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow);transition:border-color .15s,transform .15s}
-.scard:hover{border-color:var(--blu);transform:translateY(-1px)}.scard.amber{border-left-color:var(--amb)}.scard.red{border-left-color:var(--red)}.scard.gray{border-left-color:var(--faint)}
 .scard .sh{display:flex;align-items:center;gap:8px}.scard .sn{font-weight:650;font-size:15px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kind{font-size:11px;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--bar);color:var(--mut)}.kind.codex{background:var(--purbg);color:var(--pur)}.kind.claude{background:var(--ambbg);color:var(--amb)}
 .scard .st{font-size:13px;margin:4px 0 2px;font-weight:600}.st.ok{background:none;color:var(--grn)}.st.warn{background:none;color:var(--amb)}.st.bad{background:none;color:var(--red)}.st.neu{background:none;color:var(--mut)}
 .scard .obj{font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.scard .words{font-size:13px;margin:8px 0;padding:8px 10px;background:var(--t-agent);border-left:3px solid var(--c-agent);border-radius:8px}.scard .words .wt{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .scard .meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--mut)}.scard .meta b{color:var(--fg);font-weight:600}
 .hosth{display:flex;align-items:baseline;gap:8px;margin:18px 0 8px;font-size:13px;color:var(--mut)}.hosth b{color:var(--fg);font-size:14px}
 .sgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:12px}
 .objective{font-size:13px;color:var(--mut);margin:6px 0 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:820px;cursor:pointer}
 .objective.open{display:block;-webkit-line-clamp:unset;white-space:pre-wrap;overflow:auto;max-height:60vh;color:var(--fg)}
 .xp{cursor:pointer}.xp .xf{display:none}.xp.open .xs{display:none}.xp.open .xf{display:inline;word-break:break-all}
-a.gc{display:block;text-decoration:none;color:inherit}a.gc:hover .flag{filter:brightness(.98)}
+
 .sendbox{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}.sendbox textarea{width:100%;min-height:48px;resize:vertical;padding:9px 12px;border-radius:10px;
 border:1px solid var(--line);background:var(--t-you);color:var(--fg);font:inherit;font-size:14px;border-left:4px solid var(--c-you)}.sendbox textarea:focus{outline:2px solid var(--c-you);outline-offset:1px}
 .sendbox textarea:disabled{opacity:.6;background:var(--bg)}.sendrow{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:6px}
 .sendbtn{padding:6px 18px;border-radius:99px;border:none;background:var(--c-you);color:#fff;font-weight:600;cursor:pointer}.sendbtn:disabled{opacity:.45;cursor:default}
 .sentok{color:var(--grn);margin-top:8px}.sendscr{max-height:260px;margin-top:6px}
 /* colour: each session has its own hue (--h), each block its own (--s) */
-body{background:radial-gradient(1000px 360px at 50% -150px,color-mix(in srgb,var(--h) 26%,transparent),transparent 72%) no-repeat,var(--bg)}
-body.ov{background:radial-gradient(700px 320px at 15% -120px,color-mix(in srgb,var(--violet) 24%,transparent),transparent 72%) no-repeat,
-radial-gradient(700px 320px at 85% -120px,color-mix(in srgb,var(--teal) 18%,transparent),transparent 72%) no-repeat,var(--bg)}
-.appbar{background:color-mix(in srgb,var(--card) 86%,transparent);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border-bottom-color:color-mix(in srgb,var(--h) 30%,var(--line))}
-.brand i{width:12px;height:12px;border-radius:3px;background:conic-gradient(var(--hu0),var(--hu1),var(--hu2),var(--hu3),var(--hu4),var(--hu5),var(--hu6),var(--hu7),var(--hu0))}
 .np{--h:var(--slate);background:color-mix(in srgb,var(--h) 10%,transparent);border-color:color-mix(in srgb,var(--h) 42%,transparent)}
 .np:hover{border-color:var(--h)}.np.cur{background:color-mix(in srgb,var(--h) 28%,transparent);border-color:var(--h);color:var(--fg)}
-body[style] h1{color:color-mix(in srgb,var(--h) 72%,var(--fg))}
-.card[data-sec],details[data-sec]{background:color-mix(in srgb,var(--s) 6%,var(--card));border-color:color-mix(in srgb,var(--s) 30%,transparent)}
-.card[data-sec] h2:first-of-type,details[data-sec]>summary{color:color-mix(in srgb,var(--s) 62%,var(--fg))}
-.card[data-sec] h2:first-of-type:before,details[data-sec]>summary:after{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--s);
-box-shadow:0 0 0 3px color-mix(in srgb,var(--s) 22%,transparent);margin:0 9px 1px 1px;vertical-align:middle}
-details[data-sec]>summary:after{margin:0 0 1px 9px}
 [data-sec$=":latest"],[data-sec$=":sessions"]{--s:var(--violet)}[data-sec$=":needs"]{--s:var(--rose)}.calm[data-sec$=":needs"]{--s:var(--lime)}
 [data-sec$=":criteria"],[data-sec$=":referee"]{--s:var(--pink)}[data-sec$=":plan"],[data-sec$=":instructions"]{--s:var(--sky)}
 [data-sec$=":resources"],[data-sec$=":slurm"]{--s:var(--teal)}[data-sec$=":integrity"],[data-sec$=":contract"]{--s:var(--gold)}
@@ -5173,10 +5342,6 @@ details[data-sec]>summary:after{margin:0 0 1px 9px}
 .quiet{background:color-mix(in srgb,var(--lime) 13%,var(--card));border:1px solid color-mix(in srgb,var(--lime) 32%,transparent)}
 .bar{height:8px;border-radius:99px}.bar i{height:8px;border-radius:99px;background:linear-gradient(90deg,var(--teal),var(--lime) 50%,var(--amber) 78%,var(--orange));background-size:var(--bs,100%) 100%}
 .bar i.eff{background:var(--lime)}.bar i.w{background:var(--amber)}.bar i.b{background:var(--rose)}
-.scard{--h:var(--slate);background:color-mix(in srgb,var(--h) 9%,var(--card));border:1px solid color-mix(in srgb,var(--h) 34%,transparent);border-top:3px solid var(--h)}
-.scard:hover{border-color:var(--h);border-top-color:var(--h)}.scard.amber,.scard.red,.scard.gray{border-left-color:color-mix(in srgb,var(--h) 34%,transparent)}
-.scard.red{box-shadow:0 0 0 2px color-mix(in srgb,var(--rose) 60%,transparent)}.scard.gray{filter:saturate(.45);opacity:.85}
-.scard .sn{color:color-mix(in srgb,var(--h) 72%,var(--fg))}
 .hc{background:color-mix(in srgb,var(--card) 80%,transparent)}
 .kind.claude{background:color-mix(in srgb,var(--orange) 16%,transparent);color:var(--orange)}
 html{background:var(--bg);color-scheme:light dark}main{overflow-wrap:break-word}header>div{min-width:0;flex:1}h1,.sub,.objective,.xp{overflow-wrap:anywhere}
@@ -5233,7 +5398,7 @@ border:1px solid var(--line,#2a3142);border-radius:8px;padding:4px 8px;font:inhe
 .appbar button.fresh{max-width:15rem}.appbar .ft{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (max-width:640px){
  .appbar .in{height:auto;display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:2px 8px;padding:5px 10px 4px}
- .appbar .brand{grid-area:1/1;min-width:0}.appbar .brand span{display:inline;overflow:hidden;text-overflow:ellipsis}.brand i{flex:none}
+ .appbar .brand{grid-area:1/1;min-width:0}.appbar .brand span{display:inline;overflow:hidden;text-overflow:ellipsis}
  .appbar .newb{grid-area:1/2}.appbar .in>.pill:not(.newb){grid-area:1/3}.appbar button.fresh{max-width:36vw}
  .sw{grid-column:1/-1;grid-row:2}.allp .np{padding:8px 9px}
 }
@@ -5261,8 +5426,7 @@ header{margin:4px 0 12px}.sub{font-size:12.5px}.sub2{color:var(--faint);font-siz
 @media (max-width:360px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .flag{padding:8px 11px;margin:6px 0;border-radius:9px;border-left-width:3px}.flag .t{font-size:13.5px}
 .flag .d{font-size:12.5px;opacity:.85}.flag .a{font-size:12px;margin-top:3px}
-.scard{padding:11px 13px}.scard .st{font-size:13px;margin:3px 0 1px}.st .ago{color:var(--mut);font-weight:400}
-.scard .words{background:color-mix(in srgb,var(--t-agent) 65%,transparent);border-left-width:2px;padding:7px 10px;margin:7px 0}
+.st .ago{color:var(--mut);font-weight:400}
 .scard .meta{justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:8px}.scard .facts{min-width:0}
 .cnt{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;border-radius:99px;font-size:11.5px;font-weight:700;margin-left:4px}
 .cnt.amber{background:var(--ambbg);color:var(--amb)}.cnt.red{background:var(--redbg);color:var(--red)}
@@ -5310,6 +5474,139 @@ details.dd .mtog::before{content:"more";color:var(--sky);font-weight:600;font-si
 .card .flag.amber:before,.card .flag.info:before{content:"";position:absolute;left:2px;top:16px;width:7px;height:7px;border-radius:50%;background:var(--fc)}
 .card h2+.flag.amber,.card h2+.flag.info{padding-top:2px}.card h2+.flag.amber:before,.card h2+.flag.info:before{top:9px}
 .card .flag.info .t{color:var(--fg)}.card .flag.amber:last-of-type,.card .flag.info:last-of-type{border-bottom:none}
+/* Shared workspace: status uses colour, page structure uses spacing. */
+:root{--bg:#f5f7fa;--card:#fff;--fg:#17263a;--mut:#52657c;--faint:#60728a;--line:#dce3eb;--bar:#edf2f7;
+ --teal:#087467;--sky:#135bc3;--violet:#584ab5;--rose:#b42e43;--lime:#13754d;--amber:#945407;
+ --c-you:#225bc6;--t-agent:#f4f6fa;--t-you:#eaf2ff;--shadow:0 1px 2px #17263a08}
+@media(prefers-color-scheme:dark){:root{--bg:#0e141d;--card:#161e2a;--fg:#edf3fa;--mut:#afbed1;--faint:#93a6bc;
+ --line:#2b3849;--bar:#212e40;--teal:#54d6bd;--sky:#89bdff;--violet:#b5afff;--rose:#ff8c96;--lime:#60d6a1;
+ --amber:#f4c06a;--redbg:#39232d;--ambbg:#362e22;--grnbg:#153029;--t-agent:#1d2938;--t-you:#183457;
+ --c-you:#2761cb;--shadow:none}}
+body,body.ov,body.cpage{background:var(--bg)}
+/* Long evidence strings must wrap inside flex items as well as ordinary text. */
+.cpage [data-tab]{overflow-wrap:anywhere}
+body[style] h1,body.cpage h1,.card[data-sec] h2:first-of-type,details[data-sec]>summary,.m .l,.ov .ccard .sn{color:var(--fg)}
+h1{letter-spacing:-.025em}h2{letter-spacing:-.01em}
+:focus-visible{outline:2px solid var(--sky);outline-offset:2px}.hide-x:focus-visible{opacity:1}
+.appbar{background:var(--card);border-color:var(--line);box-shadow:none}
+.brand{font-size:15px;letter-spacing:-.02em}.brand svg{flex:none;width:23px;height:23px;color:var(--sky)}
+.sw .np:not(.cur),.pin-overflow .np:not(.cur){background:none;border-color:transparent;color:var(--mut)}
+.sw .np:hover,.pin-overflow .np:hover{background:var(--bar);color:var(--fg)}
+.sw .np.cur,.pin-overflow .np.cur{background:var(--bar);border-color:var(--line)}
+.appbar .np,.appbar .newb,.appbar .fresh{border-radius:7px}
+.appbar button.newb{background:var(--c-you);color:white;border-color:transparent;padding:6px 11px}
+.appbar button.newb:hover,.sendbtn:hover{filter:brightness(1.1)}
+.appbar .fresh.ok{color:var(--mut);background:transparent}
+main .ctabs{border-color:var(--line);margin-bottom:16px}
+main .ctabs a{min-height:42px;padding:10px 16px;font-weight:500}
+main .ctabs a.on{color:var(--sky);border-color:var(--sky)}
+main .ctabs .tn2{margin-left:3px;color:var(--mut);font-variant-numeric:tabular-nums}
+.card[data-sec],details[data-sec],.m,.ov .ccard{background:var(--card);border-color:var(--line);box-shadow:var(--shadow)}
+.card[data-sec] h2:first-of-type:before,details[data-sec]>summary:after,.m .l:before{display:none}
+.m .l{color:var(--mut);font-size:12px}.m .v{font-size:19px;font-variant-numeric:tabular-nums}
+.m .s{display:block;overflow:visible;overflow-wrap:anywhere}
+.ovh{align-items:center;margin:4px 0 0}.ovh .chips{gap:5px 12px}
+.hc{background:none;border:0;padding:0;color:var(--mut);font-size:12px}
+.ovsum{margin:0;font-size:13px}.usage{margin:8px 0}
+details.about,details.quota,details.session-extra,details.manage,details.session-info{border:0;background:none;padding:0;box-shadow:none;margin:0}
+details.quota{margin:6px 0 15px}
+.about summary,.quota summary,.session-extra summary,.session-info summary,.manage summary{width:fit-content;font-size:12.5px;color:var(--mut);font-weight:500}
+.quota summary:hover,.session-extra summary:hover,.session-info summary:hover,.manage summary:hover{color:var(--sky)}
+/* The decision queue stays above all views without displacing their tabs. */
+details.attention{padding:0;margin:12px 0;border-radius:10px}
+details.attention>summary{display:flex;align-items:center;gap:12px;min-height:48px;padding:9px 14px;font-weight:400;list-style:none}
+.attention>summary::-webkit-details-marker{display:none}
+.attention>summary:before{content:"";width:7px;height:7px;flex:none;border:solid var(--mut);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+.attention[open]>summary:before{transform:rotate(45deg)}
+.attention>summary strong{white-space:nowrap;font-weight:600}
+.attention-total{margin-left:4px;font-variant-numeric:tabular-nums}
+.attention-counts{display:flex;gap:6px;flex:none}.attention-count{font-size:12px;padding:2px 8px;border-radius:6px}
+.attention-count.red{background:var(--redbg);color:var(--red)}.attention-count.amber{background:var(--ambbg);color:var(--amb)}
+.attention-hint{color:var(--mut);font-size:13px;overflow-wrap:anywhere}
+.attention>summary>.hide-x{margin-left:auto;flex:none}
+.attention>section{max-height:55vh;overflow:auto;scroll-padding:10px;padding:0 16px 10px;border-top:1px solid var(--line)}
+.attention .flag{border:none;border-bottom:1px solid var(--line);border-radius:0;background:none;padding:10px 0;margin:0;box-shadow:none;overflow-wrap:anywhere}
+.attention .flag:last-child{border-bottom:0}.attention .flag summary{color:var(--fc)}
+.attention .flag .t{color:var(--fg);font-weight:600}.attention .flag .subject{display:block;padding-left:18px;font-size:12.5px;color:var(--mut);font-weight:400}
+.attention .flag[open] .subject{display:none}.attention .flag[open] .t{color:var(--fc)}
+.attention .flag .d,.attention .flag .pmeta{opacity:1;line-height:1.6;font-size:13px;max-width:92ch}
+.attention .askall{margin:10px 0 0}.to-session{display:inline-block;margin-top:8px;font-size:13px;text-decoration:none}
+.to-session:hover{text-decoration:underline}
+/* Session list */
+.session-filters:not([hidden]){display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.session-filters input,.session-filters select{font:inherit;font-size:13px;border-radius:8px;border:1px solid var(--line);padding:8px 10px;color:var(--fg);background:var(--card);min-width:0;min-height:37px}
+.session-filters input{width:300px;max-width:100%}.session-filters input::placeholder{color:var(--mut)}
+#session-search{padding-left:34px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23778ca6' stroke-width='1.6'%3E%3Ccircle cx='7' cy='7' r='5'/%3E%3Cpath d='m11 11 4 4'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:10px center}
+#session-count{font-size:13px;color:var(--mut)}
+.host-group .hosth{margin:17px 0 7px;gap:10px;font-size:12px;overflow-wrap:anywhere}
+.host-group .hosth b{font-size:14px}
+.session-list{border:1px solid var(--line);background:var(--card);border-radius:12px;box-shadow:var(--shadow)}
+.scard{display:block;position:relative;padding:12px 110px 12px 16px;color:var(--fg);min-width:0;overflow-wrap:anywhere}
+.scard[hidden],.host-group[hidden]{display:none}
+.scard+.scard{border-top:1px solid var(--line)}
+.scard:first-child{border-radius:12px 12px 0 0}.scard:last-child{border-radius:0 0 12px 12px}
+.scard:hover,.scard:focus-within{background:color-mix(in srgb,var(--sky) 4%,var(--card))}
+.session-line{display:grid;grid-template-columns:minmax(240px,33%) minmax(0,1fr) 94px 82px;align-items:center;gap:16px;min-height:43px}
+.session-link{min-width:0;text-decoration:none;color:inherit}.session-link:hover .sn{color:var(--sky)}
+.session-link:after{content:"";position:absolute;inset:0}
+.scard .sn{font-size:14.5px;flex:0 1 auto}.scard .kind{flex:none;font-size:11px;font-weight:500}
+.scard .st{font-weight:400;font-size:12.5px;margin:2px 0 0 16px}
+.glance{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:var(--mut);font-size:13px}
+.signals{display:flex;justify-content:flex-end}.signals .cnt{font-size:12px;gap:4px;font-weight:500;height:23px;border-radius:6px}
+.signals .dot{width:6px;height:6px}
+.chat-link{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:7px;color:var(--sky);font-weight:600;font-size:13px;
+ text-decoration:none;border:1px solid var(--line);border-radius:8px;padding:7px 11px;white-space:nowrap;min-height:35px;background:var(--card)}
+.chat-link svg{width:16px;height:16px}.chat-link:hover{border-color:var(--sky);background:var(--blubg)}
+.session-info>summary{position:absolute;right:17px;top:17px;min-width:72px;padding:6px}
+.session-info[open]{margin-top:12px;position:static}
+.session-info[open]>:not(summary){position:relative}
+.session-info[open] summary{color:var(--sky)}
+.session-info summary:focus-visible,.session-link:focus-visible{outline-offset:1px}
+.session-info summary::marker,.quota summary::marker,.manage summary::marker,.session-extra summary::marker,.about summary::marker{font-size:10px}
+.session-info .obj,.session-info .topf,.session-info .prg{white-space:normal;overflow-wrap:anywhere;display:block}
+.session-info .words{margin:8px 0;background:var(--bg);padding:10px 12px;border-radius:8px;border:0;font-size:13px;max-width:95ch}
+.session-info .meta{margin-top:6px}.session-info .rmv{display:inline-flex}
+.session-tools{display:flex;align-items:flex-end;flex-direction:column;gap:8px;flex:none}
+.session-tools .chat-link{background:var(--c-you);color:#fff;border:0;padding:8px 14px}
+.manage summary{margin-left:auto}.manage .acts{margin-top:8px}
+.send-target{color:var(--fg);font-weight:500;overflow-wrap:anywhere}
+.sendbox .sendbtn{border-radius:8px;min-height:35px}
+[data-sec="g:latest"] .r-agent .bub{border-color:var(--line)}
+[data-sec="g:latest"] .chat .mb{font-size:14px}
+[data-sec="g:latest"] .mb.clip{max-height:340px}
+@media(max-width:900px){
+ .session-line{grid-template-columns:minmax(0,1fr) 86px 82px;gap:10px}
+ .glance{display:none}.ovh{flex-wrap:wrap}.ovh .chips{justify-content:flex-start}
+ .session-tools{max-width:190px}
+}
+@media(max-width:640px){
+ .ovh{display:block}.ovh .chips{margin-top:8px;gap:5px 10px}.ovh .hc{font-size:11.5px}
+ main .ctabs{flex-wrap:wrap;overflow:visible;gap:0;margin-bottom:12px}
+ main .ctabs a{flex:auto;text-align:center;padding:10px 5px;font-size:13px}
+ .cpage main .ctabs a{flex-basis:33%;white-space:normal}
+ html:has(.cpage .ctabs){scroll-padding-top:calc(var(--abh,76px) + 100px)}
+ .attention>summary>.hide-x{position:absolute;top:12px;right:9px}
+ details.attention>summary{flex-wrap:wrap;padding:10px 34px 10px 12px;gap:6px 9px}
+ .attention-hint{flex-basis:100%;margin-left:16px}.attention-hint:empty{display:none}
+ .attention-count{font-size:11.5px;padding:2px 6px}.attention>section{padding:0 11px 6px}
+ .session-filters input{flex:1;width:auto;font-size:16px}.session-filters select{max-width:43%}
+ .session-filters #session-count:not(:empty){flex-basis:100%}
+ .scard{padding:12px 12px 12px}
+ .session-line{grid-template-columns:minmax(0,1fr) auto;gap:6px 12px}
+ .session-link{grid-column:1/-1}.session-link .sn{white-space:normal;overflow-wrap:anywhere}
+ .signals{justify-content:flex-start;align-items:center;min-height:36px;grid-column:1;grid-row:2}
+ .session-line .chat-link{grid-column:2;grid-row:2;margin-right:80px}
+ .session-line .signals .cnt{padding:0 5px}
+ .session-info>summary{right:10px;top:auto;bottom:13px;padding:8px}
+ .session-info[open]{padding-bottom:32px}
+ .session-tools{flex-direction:row;width:100%;align-items:center;max-width:none;gap:14px;flex-wrap:wrap}
+ .manage .acts{justify-content:flex-start}.manage summary{margin-left:0}
+ .session-tools:has(.manage[open]) .manage{flex-basis:100%}
+ .session-tools .chat-link{min-height:38px}
+ .brand{font-size:14px}.brand svg{width:20px;height:20px}
+ .sendbox textarea{font-size:16px}
+}
+@media(prefers-reduced-motion:reduce){.dot.pulse{animation:none}}
 """ + HIDE_CSS
 
 
@@ -5401,13 +5698,21 @@ def mini_bar(f):
         esc(f["gkey"]), esc(f["id"]), esc(f["id"]))
 
 
-def flag_html(f, bar=True):
-    return ('<div class="flag %s"><div class="t">%s</div>%s%s%s%s%s</div>' % (
-        f["sev"], esc(f["title"]), prop_html(f["prop"], f.get("gkey") or "") if f.get("prop") else
+def flag_html(f, bar=True, fold=False):
+    content = "".join((
+        prop_html(f["prop"], f.get("gkey") or "") if f.get("prop") else
         ('<div class="d">%s</div>' % clip_html(f["detail"], 300)) if f["detail"] else "",
-        ('<div class="a">%s</div>' % esc(f["action"])) if f["action"] and not f.get("acked") else "", question_html(f.get("q")),
-        acts_html(f.get("acts"), f.get("gkey") or "") if not f.get("acked") else "",
+        ('<div class="a">%s</div>' % esc(f["action"])) if f["action"] and not f.get("acked") else "",
+        question_html(f.get("q")), acts_html(f.get("acts"), f.get("gkey") or "") if not f.get("acked") else "",
         item_bar(f) if bar is True else mini_bar(f) if bar == "mini" else ""))
+    if not fold:
+        return '<div class="flag %s"><div class="t">%s</div>%s</div>' % (f["sev"], esc(f["title"]), content)
+    goal = f.get("goal") if bar == "mini" else None
+    link = '<a class="to-session" href="goals/%s.html">Open session →</a>' % esc(goal) if goal else ""
+    change = (f.get("prop") or {}).get("change")
+    extra = '<span class="subject">%s</span>' % esc(trunc(change, 110)) if change else ""
+    return ('<details class="flag %s%s" data-fold="item-%s" data-request="%d"><summary><span class="t">%s</span>%s</summary>%s%s</details>' %
+            (f["sev"], " gc" if bar == "mini" else "", esc(f["key"]), int(bool(f.get("prop"))), esc(f["title"]), extra, content, link))
 
 
 KIND_PILL = {"submit": ("submit", "ok"), "cancel": ("cancel", "warn"), "alloc": ("srun", "ok"), "delete": ("delete", "bad"),
@@ -5766,6 +6071,26 @@ function showTab(nav,active){
   document.getElementById(link.getAttribute('aria-controls')).hidden=!selected;
  });
 }
+function filterSessions(){
+ var q=document.getElementById('session-search'),select=document.getElementById('session-filter');
+ if(!q||!select)return;
+ q.parentElement.hidden=false;
+ var needle=q.value.trim().toLowerCase(),mode=select.value,n=0;
+ document.querySelectorAll('.host-group').forEach(function(group){
+  var host=group.querySelector('.hosth b').textContent.toLowerCase(),any=false;
+  group.querySelectorAll('.scard').forEach(function(row){
+   var text=host+' '+row.querySelector('.sh').textContent.toLowerCase();
+   row.hidden=!text.includes(needle)||(mode!==''&&row.dataset[mode]!=='1');
+   if(!row.hidden&&row.style.display!=='none'){any=true;if(group.style.display!=='none')n++;}
+  });
+  group.hidden=!any;
+ });
+ document.getElementById('session-count').textContent=needle||mode?(n?n+(n===1?' result':' results'):'No matching sessions'):'';
+}
+window.mcFilterSessions=filterSessions;
+document.addEventListener('input',function(e){if(e.target.id==='session-search')filterSessions();});
+document.addEventListener('change',function(e){if(e.target.id==='session-filter')filterSessions();});
+filterSessions();
 function restoreTab(reveal){
  var nav=document.querySelector('.ctabs');if(!nav)return;
  var target=document.getElementById(location.hash.slice(1)),panel=target&&target.closest('[data-tab]');
@@ -5804,9 +6129,12 @@ document.addEventListener('keydown',function(ev){
 });
 window.addEventListener('hashchange',function(){restoreTab(true);});
 restoreTab(true);
-function applyX(){[].forEach.call(document.querySelectorAll('[data-x]'),function(e){try{if(sessionStorage.getItem(xk(e))==='1')e.classList.add('open');}catch(_){}});}
+function applyX(){[].forEach.call(document.querySelectorAll('[data-x]'),function(e){try{if(sessionStorage.getItem(xk(e))==='1'){e.classList.add('open');e.setAttribute('aria-expanded','true');}}catch(_){}});}
 document.addEventListener('click',function(ev){var e=ev.target.closest&&ev.target.closest('[data-x]');if(!e||String(window.getSelection()).length)return;
- e.classList.toggle('open');try{sessionStorage.setItem(xk(e),e.classList.contains('open')?'1':'0');}catch(_){}});
+ e.classList.toggle('open');e.setAttribute('aria-expanded',e.classList.contains('open'));try{sessionStorage.setItem(xk(e),e.classList.contains('open')?'1':'0');}catch(_){}});
+document.addEventListener('keydown',function(ev){
+ if((ev.key==='Enter'||ev.key===' ')&&ev.target.matches('[data-x][role=button]')){ev.preventDefault();ev.target.click();}
+});
 applyX();
 var S=window.MC_SEND||null,served=!!(S&&/^https?:/.test(location.protocol)),mt=(S&&S.mtime)||0,conv=document.body.classList.contains('convpage'),
  build=(document.querySelector('meta[name=mc-build]')||{}).content,loaded=Date.now(),inflight=null,btn=document.getElementById('mc-refresh');
@@ -5816,6 +6144,11 @@ function spin(on,msg){if(!btn)return;btn.classList.toggle('spin',!!on);if(msg)sa
 function say(t,ms){var f=btn&&btn.querySelector('.ft');if(!f)return;f.textContent=t;btn.setAttribute('aria-label','Refresh dashboard. '+t);btn.setAttribute('data-hold',ms?Date.now()+ms:9e15);
  if(ms)setTimeout(function(){btn.removeAttribute('data-hold');if(window.mcFreshTick)window.mcFreshTick();},ms+50);}
 function stamp(){return fetch('/api/stamp?p='+encodeURIComponent(location.pathname),{cache:'no-store'}).then(function(r){return r.json();});}
+function foldKey(el,i){
+ var parent=el.parentElement.closest('[data-fold]');
+ if(parent&&!el.dataset.fold)return parent.dataset.fold+'#'+[].indexOf.call(parent.querySelectorAll('details'),el);
+ return el.dataset.fold||el.dataset.sec||('#'+i);
+}
 function swap(h){
  var d=new DOMParser().parseFromString(h,'text/html'),nb=(d.querySelector('meta[name=mc-build]')||{}).content;
  if(nb&&build&&nb!==build){if(blocked()||hasText())return false;location.reload();return true;}   // the page code itself changed
@@ -5824,16 +6157,18 @@ function swap(h){
  document.title=d.title;if(window.mcFreshTick)window.mcFreshTick();abh();
  if(conv){if(window.mcConvPoll)window.mcConvPoll();return true;}
  var nm=d.querySelector('main'),om=document.querySelector('main');if(!nm||!om)return false;
+ var queue=om.querySelector('.attention>section'),queueY=queue?queue.scrollTop:0;
  var y=window.scrollY,act=document.activeElement,aid=act&&act.id,s0=null,s1=null,open={};
  if(aid&&/^(TEXTAREA|INPUT)$/.test(act.tagName)){try{s0=act.selectionStart;s1=act.selectionEnd;}catch(_){}}
- [].forEach.call(om.querySelectorAll('details'),function(x,i){open[x.getAttribute('data-sec')||('#'+i)]=x.open;});
+ [].forEach.call(om.querySelectorAll('details'),function(x,i){open[foldKey(x,i)]=x.open;});
  nm=document.importNode(nm,true);
- [].forEach.call(nm.querySelectorAll('details'),function(x,i){var k=x.getAttribute('data-sec')||('#'+i);if(k in open)x.open=open[k];});
- om.querySelectorAll('[data-draft]').forEach(function(field){
+ [].forEach.call(nm.querySelectorAll('details'),function(x,i){var k=foldKey(x,i);if(k in open)x.open=open[k];});
+ om.querySelectorAll('[data-draft],#session-search,#session-filter').forEach(function(field){
   var next=nm.querySelector('#'+field.id);if(next)next.value=field.value;
  });
  var sb=document.getElementById('sendbox'),nsb=nm.querySelector('#sendbox');if(sb&&nsb)nsb.parentNode.replaceChild(sb,nsb);   // keeps what you typed
  om.parentNode.replaceChild(nm,om);
+ var nextQueue=nm.querySelector('.attention>section');if(nextQueue)nextQueue.scrollTop=queueY;
  restoreTab(false);applyX();if(window.mcAfterSwap)window.mcAfterSwap();if(window.mcHideScan)window.mcHideScan();if(window.mcNotify)window.mcNotify();if(window.mcPendPaint)window.mcPendPaint();if(window.mcTermsInit)window.mcTermsInit();window.scrollTo(0,y);
  if(aid){var e=document.getElementById(aid);if(e&&document.activeElement!==e){try{e.focus({preventScroll:true});if(s0!==null)e.setSelectionRange(s0,s1);}catch(_){}}}
  return true;}
@@ -6129,6 +6464,22 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
   post('/api/end',{key:key,confirm:t.trim()}).then(function(j){say(j.message||'',j.ok?'ok':'bad');}).catch(function(){say('Couldn’t reach the mission control server.','bad');});}});
 // Dismiss / Bring back take effect on the page at once (the next update renders the same): the item moves into its
 // section's "Dismissed (N)" fold, or back out of it
+function countNeeds(container){
+ if(!container)return;
+ var rows=container.querySelectorAll(':scope > section > .flag');
+ container.querySelector('.attention-total').textContent=rows.length;
+ var counts=container.querySelector('.attention-counts');
+ counts.replaceChildren();
+ ['red','amber'].forEach(function(color){
+  var n=container.querySelectorAll(':scope > section > .flag.'+color).length;
+  if(n){var badge=document.createElement('span');badge.className='attention-count '+color;
+   badge.textContent=n+' '+color;counts.appendChild(badge);}
+ });
+ var questions=container.querySelectorAll(':scope > section > .flag .qa').length;
+ var requests=container.querySelectorAll(':scope > section > .flag[data-request="1"]').length;
+ var hint=[questions?questions+' awaiting a reply':'',requests?requests+' agent request'+(requests===1?'':'s'):''].filter(Boolean).join(' · ');
+ container.querySelector('.attention-hint').textContent=rows.length===1&&!questions?rows[0].querySelector('.t').textContent:hint;
+}
 function dismFold(sec,make){var d=null,kids=sec.children;for(var i=0;i<kids.length;i++)if(kids[i].matches&&kids[i].matches('details.dism'))d=kids[i];
  if(!d&&make){d=document.createElement('details');d.className='fold dism';d.innerHTML='<summary>Dismissed (0)</summary>';
   var fl=[].filter.call(kids,function(c){return c.classList&&c.classList.contains('flag');}),em=[].filter.call(kids,function(c){return c.classList&&c.classList.contains('empty');});
@@ -6137,9 +6488,11 @@ function dismFold(sec,make){var d=null,kids=sec.children;for(var i=0;i<kids.leng
 function dismCount(sec,d){if(d){var n=d.querySelectorAll(':scope > .flag').length;if(!n)d.remove();else d.querySelector('summary').textContent='Dismissed ('+n+')';}
  var live=[].filter.call(sec.children,function(c){return c.classList&&c.classList.contains('flag');}).length,em=sec.querySelector(':scope > .empty.nothing');
  if(!live&&d&&d.parentNode&&!em){em=document.createElement('div');em.className='empty nothing';em.textContent='Nothing open.';sec.insertBefore(em,d);}
- else if(live&&em)em.remove();}
+ else if(live&&em)em.remove();countNeeds(sec.closest('.attention'));}
 function dropEl(el,msg){var n=document.createElement('div');n.className='small mut mvnote';n.textContent=msg;
- el.parentNode.insertBefore(n,el);el.remove();setTimeout(function(){n.remove();},6000);}
+ var queue=el.closest('.attention');
+ el.parentNode.insertBefore(n,el);el.remove();countNeeds(queue);
+ if(window.mcFilterSessions)window.mcFilterSessions();setTimeout(function(){n.remove();},6000);}
 function moveItem(fl,dismiss,b){var sec=fl.closest('section');if(!sec)return;var bar=fl.querySelector('.ibar');
  if(dismiss){fl.classList.add('ok');b.textContent='Bring back';b.setAttribute('data-cop','unack');
   if(bar&&!bar.querySelector('.ackline')){var l=document.createElement('div');l.className='ans mut ackline';l.textContent='Dismissed by you just now';
@@ -6165,7 +6518,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
  else if(body.op==='ack'){var t2=prompt('Dismiss this item? It stays hidden until it changes (7 days at most).\nWhy is it a non-issue? (optional, kept with it)','');if(t2===null)return;body.text=t2;q='';}
  if(q&&!confirm(q))return;b.disabled=true;window.MC_BUSY=true;say(['ask','probe','remind','pin','term_ask','term_question','term_setup','term_keep'].indexOf(body.op)>=0?'Sending\u2026':'Saving\u2026','');
  post('/api/contract',body).then(function(j){window.MC_BUSY=false;b.disabled=false;say(j.message||'',j.ok?'ok':'bad');
-  var gc=j.ok&&b.closest('a.gc,a.scard');if(gc&&(body.op==='ack'||body.op==='forget')){dropEl(gc,body.op==='ack'?'Dismissed. Bring it back from its session page, under Dismissed.':j.message);}
+  var gc=j.ok&&b.closest('.gc,.scard');if(gc&&(body.op==='ack'||body.op==='forget')){dropEl(gc,body.op==='ack'?'Dismissed. Bring it back from its session page, under Dismissed.':j.message);}
   else if(j.ok&&body.op==='forget'){setTimeout(function(){location.href='../dashboard.html';},1500);}
   else if(j.ok&&(body.op==='ack'||body.op==='unack')){var fl=b.closest('.flag');if(fl)moveItem(fl,body.op==='ack',b);}
   if(j.ok&&form){var ins2=form.querySelectorAll('input');for(var i=0;i<ins2.length;i++)if(ins2[i].type!=='hidden')ins2[i].value='';}})
@@ -6214,10 +6567,10 @@ def send_box(s, compact=False):
     g = s["goal"]
     where = "%s on %s" % (s["session"], LOGIN_HOSTS.get(s.get("node_name"), s.get("node_name") or "?"))
     return ('<div class="sendbox" id="sendbox" data-key="%s" data-notmux="%s"' + (' data-compact="1"' if compact else '') +
-            '><textarea id="sendtext" rows="2" placeholder="Message the agent, just as you would type it in its terminal (%s)"></textarea>'
-            '<div class="sendrow"><span id="sendhint" class="small mut">Enter sends \u00b7 Shift+Enter for a new line \u00b7 goes to tmux %s</span>'
+            '><textarea id="sendtext" rows="%d" aria-label="Message %s" aria-describedby="sendhint" placeholder="Message the agent…"></textarea>'
+            '<div class="sendrow"><span id="sendhint" class="small mut"><span class="send-target">%s</span> · Enter sends · Shift+Enter for newline</span>'
             '<button type="button" id="sendbtn" class="sendbtn">Send</button></div><div id="sendres"></div></div>') % (
-        esc(s["key"]), "1" if g.get("notmux") else "0", esc(where), esc(where))
+        esc(s["key"]), "1" if g.get("notmux") else "0", 1 if compact else 2, esc(where), esc(where))
 
 
 def fresh_pill(collected):
@@ -6301,24 +6654,29 @@ def render(s):
             more.append('<span title="%s">%s %s</span>' % (tip, name, esc(", ".join(
                 "%s%s" % (k.replace(" \u00b7 ", " "), " \u00d7%d" % n if n > 1 else "") for k, n in sorted(grp.items(), key=lambda kv: -kv[1])))))
     if g.get("cwd"):  # shortened; click (or tap) for the whole path, selectable for copying
-        more.append('<span class="mono xp" id="x-cwd" data-x title="Click to show the full folder"><span class="xs">%s</span><span class="xf">%s</span></span>'
+        more.append('<span class="mono xp" id="x-cwd" data-x role="button" tabindex="0" aria-expanded="false" title="Show the full folder"><span class="xs">%s</span><span class="xf">%s</span></span>'
                     % (esc(trunc(g["cwd"], 70)), esc(g["cwd"])))
+    chat_link = ('<a class="chat-link" href="%s">%s Open chat</a>' % (esc(cv["page"]), CHAT_ICON)) if cv.get("page") else ""
+    controls = session_actions(s, g)
+    if controls:
+        controls = '<details class="manage" data-fold="controls"><summary>Manage session</summary>%s</details>' % controls
     goal_full = ((s.get("goal") or {}).get("text") or s.get("title") or "").strip()
     o.append('<header><div style="min-width:0"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h1>%s</h1>%s<span class="pill %s">%s</span></div>'
              '<p class="sub">%s</p>%s%s</div>%s</header>' % (
                  esc(s["session"]), kind_badge(g.get("agent_kind")), scls, esc(stxt), " \u00b7 ".join(meta),
-                 "".join('<p class="sub2">%s</p>' % m for m in more),
-                 ('<p class="objective" id="x-goal" data-x title="Click to show the whole goal"><b>Goal</b> %s</p>' % esc(trunc(goal_full, 20000)))
+                 ('<details class="session-extra" data-fold="session-meta"><summary>Session details</summary>%s</details>' %
+                  "".join('<p class="sub2">%s</p>' % m for m in more)) if more else "",
+                 ('<p class="objective" id="x-goal" data-x role="button" tabindex="0" aria-expanded="false" title="Show the whole goal"><b>Goal</b> %s</p>' % esc(trunc(goal_full, 20000)))
                  if goal_full and goal_full != s["session"] else "",
-                 session_actions(s, g)))
+                 ('<div class="session-tools">%s%s</div>' % (chat_link, controls)) if chat_link or controls else ""))
     cv = s.get("conv") or {}
     words = s.get("agent_words") or []
     o.append('<div id="hidden-bar" class="hbar" style="display:none"></div>')
     overview, compute, review, activity = [], [], [], []
     overview.append('<section class="card"' + sec("g", "latest") + '><div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap">'
              '<h2>%s</h2>%s</div>' % (
-                 ('<a href="%s" style="color:inherit;text-decoration:none">Agent\u2019s latest words</a>' % esc(cv["page"])) if cv.get("page") else "Agent\u2019s latest words",
-                 ('<a class="pill dec" style="text-decoration:none" href="%s">Full conversation \u00b7 %s messages \u2192</a>' % (esc(cv["page"]), "{:,}".format(cv["count"])))
+                 ('<a href="%s" style="color:inherit;text-decoration:none">Latest messages</a>' % esc(cv["page"])) if cv.get("page") else "Latest messages",
+                 ('<a class="pill dec" style="text-decoration:none" href="%s">%s messages \u2192</a>' % (esc(cv["page"]), "{:,}".format(cv["count"])))
                  if cv.get("page") else '<span class="small mut">full history builds up from the next collection</span>'))
     if words:
         # the tail of the chat: older ones folded, then the latest (two if the newest is only a short "next I'll..." line)
@@ -6412,9 +6770,8 @@ def render(s):
     in_needs = lambda f: f.get("needs_you") or (needs and (f.get("acked") or {}).get("needs"))   # dismissed ones stay in its fold
     needs = [f for f in s["flags"] if in_needs(f)]
     if needs:
-        o.append('<section class="card"%s><h2>Needs you %s</h2>' % (sec("g", "needs"), ask_all_btn(needs, s["key"], "Ask the agent about all")))
-        o.append(flag_list_html(needs))
-        o.append("</section>")
+        o.append(attention_html("g", needs, ask_all_btn(needs, s["key"], "Ask the agent about all") +
+                                flag_list_html(needs, fold=True)))
     else:
         o.append('<div class="quiet"%s><span class="dot"></span>Nothing needs you right now%s</div>' % (
             sec("g", "needs"), (' <span class="mut">\u00b7 %d amber item%s in Review or Activity</span>' % (len(ambers), "" if len(ambers) == 1 else "s")) if ambers else ""))
