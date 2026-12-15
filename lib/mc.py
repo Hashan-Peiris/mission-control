@@ -7425,9 +7425,11 @@ def main():
         cmd_referee_bundle(goal_arg)
     elif a[0] == "discover":
         cmd_discover(a[1:])
-    elif a[0] in ("campaign-plan", "campaign-store", "campaigns"):   # calculation campaigns (lib/campaigns.py, campaigns.conf)
+    elif a[0] in ("campaign-plan", "campaign-store", "campaigns", "campaign-review"):   # calculation campaigns (lib/campaigns.py, campaigns.conf)
         import campaigns
-        if a[0] == "campaign-plan":
+        if a[0] == "campaign-review":   # a held-ladder decision from the campaign page (prints host, then the script)
+            sys.exit(campaigns.cmd_review(a[1:]))
+        elif a[0] == "campaign-plan":
             campaigns.cmd_plan()
         elif a[0] == "campaign-store":
             sys.exit(campaigns.cmd_store(*a[1:6]))
