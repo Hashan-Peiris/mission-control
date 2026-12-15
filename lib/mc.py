@@ -4681,11 +4681,14 @@ def update_auto_nodes(shared):
         return
     sj_label = next((l for l in os.environ.get("SJ_TARGET", "").lower().split(".") if l and l != "login"), "skipjack")
     bad = NEVER + ["login", "skipjack", sj_label, "rockfish", "dtn", "github", "gitlab", "bitbucket"]
-    bad += [w.lower() for w in os.environ.get("EXCLUDE_HOSTS", "").split() if w]
+    excluded = NEVER + [w.lower() for w in os.environ.get("EXCLUDE_HOSTS", "").split() if w]
+    bad += excluded
     skip = {"rf", "sj", "mt", "bl", (CFG.get("rf") or "").lower(), (CFG.get("sj") or "").lower(), str(doc.get("host", "")).lower()}
     configured = set(CFG["nodes"].split())
     cands = []
     for sock in doc.get("ssh_masters") or []:
+        if any(w in "/".join(str(sock).lower().split("/")[-2:]) for w in excluded):
+            continue  # judged on the name and its folder: node7.forbidden.sock would otherwise parse to plain "node7"
         n = node_from_socket(sock)
         if not n or n in skip or n in configured or any(w in n for w in bad) or n in cands:
             continue
