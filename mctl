@@ -72,12 +72,22 @@ rssh() {
   hopts "$h"; timeout 170 ssh "${SSHO[@]}" "${NOLOGIN[@]}" "${HOPTS[@]}" "$h" "$@"
 }
 # Command for the Rockfish login node: find the shared connection to NODE that your connection script left
-# there (any socket with the node's name, e.g. ~/.ssh/mypc-shared/node7-reconnected.sock) and run CMD through it.
+# there (a socket of yours whose name holds the node's name as a whole word, e.g.
+# /run/user/<uid>/mypc-shared/node7-reconnected.sock) and run CMD through it. Searched in this order: /run/user/<uid>,
+# /tmp, then ~/.ssh. The first two are node-local; the shared home is visible from every login node, and a socket made
+# on one node looks stale from the others, where ssh may delete it. Sockets whose name or folder names a NEVER_CONTACT
+# word are skipped.
 nested_cmd() {
   local n="$1"; shift
   local cmd; cmd=$(printf '%q ' "$@")
-  printf 'S=; for s in "$HOME"/.ssh/*%s* "$HOME"/.ssh/*/*%s* /tmp/*%s* /tmp/*/*%s*; do [ -S "$s" ] && ssh -S "$s" -o ProxyCommand=/bin/false -O check %s </dev/null >/dev/null 2>&1 && { S="$s"; break; }; done; ' "$n" "$n" "$n" "$n" "$n"
-  printf 'if [ -z "$S" ]; then ssh -o ProxyCommand=/bin/false -o BatchMode=yes -O check %s </dev/null >/dev/null 2>&1 || { echo "no shared connection to %s on Rockfish login node $(hostname -s) (mission control never logs in by itself; run %s)" >&2; exit 255; }; exec ssh -T -o BatchMode=yes -o ProxyCommand=/bin/false %s %s; fi; ' "$n" "$n" "$C48" "$n" "$cmd"
+  local nv="" w
+  for w in ${NEVER_CONTACT:-}; do
+    w=$(printf '%s' "$w" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9._-')
+    [ -n "$w" ] && nv="${nv:+$nv|}*$w*"
+  done
+  [ -n "$nv" ] && nv='t=${s%/*}; case "$(printf %s "${t##*/}/${s##*/}" | tr A-Z a-z)" in '"$nv"') continue ;; esac; '
+  printf 'U=$(id -u 2>/dev/null) || U=none; S=; for s in /run/user/"$U"/*%s* /run/user/"$U"/*/*%s* /tmp/*%s* /tmp/*/*%s* "$HOME"/.ssh/*%s* "$HOME"/.ssh/*/*%s*; do [ -S "$s" ] && [ -O "$s" ] || continue; case "${s##*/}" in *[A-Za-z0-9]%s*|*%s[A-Za-z0-9]*) continue ;; esac; %sssh -S "$s" -o BatchMode=yes -o ProxyCommand=/bin/false -O check %s </dev/null >/dev/null 2>&1 && { S="$s"; break; }; done; ' "$n" "$n" "$n" "$n" "$n" "$n" "$n" "$n" "$nv" "$n"
+  printf 'if [ -z "$S" ]; then ssh -o ProxyCommand=/bin/false -o BatchMode=yes -O check %s </dev/null >/dev/null 2>&1 || { echo "no shared connection to %s on Rockfish login node $(hostname -s) (mission control never logs in by itself; run %s)" >&2; exit 255; }; exec ssh -T -o BatchMode=yes -o ProxyCommand=/bin/false -o ControlMaster=no %s %s; fi; ' "$n" "$n" "$C48" "$n" "$cmd"
   printf 'exec ssh -T -o BatchMode=yes -o ProxyCommand=/bin/false -o ControlMaster=no -S "$S" %s %s' "$n" "$cmd"
 }
 NODES="${NODES:-${SAIPH_HOST:-}}"   # SAIPH_HOST: historical name for the first agent node

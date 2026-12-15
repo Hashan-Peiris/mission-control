@@ -4615,8 +4615,9 @@ PRIVATE_IP = re.compile(r"^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)")
 
 
 def node_from_socket(path):
-    """Host name in a shared-connection socket path such as ~/.ssh/mypc-shared/node7-reconnected.sock."""
-    if not re.search(r"(/\.ssh/([^/]+/)?|^/tmp/([^/]+/)?)[^/]+$", path or ""):
+    """Host name in a shared-connection socket path such as /run/user/<uid>/mypc-shared/node7-reconnected.sock
+    or ~/.ssh/mypc-shared/node7-reconnected.sock."""
+    if not re.search(r"(/\.ssh/([^/]+/)?|^/tmp/([^/]+/)?|^/run/user/[0-9]+/([^/]+/)?)[^/]+$", path or ""):
         return None  # only where mission control's nested route looks for sockets
     b = os.path.basename(path).lower()
     for suf in ("-reconnected.sock", ".sock", ".socket", ".ctl"):
@@ -4680,11 +4681,14 @@ def update_auto_nodes(shared):
         return
     sj_label = next((l for l in os.environ.get("SJ_TARGET", "").lower().split(".") if l and l != "login"), "skipjack")
     bad = NEVER + ["login", "skipjack", sj_label, "rockfish", "dtn", "github", "gitlab", "bitbucket"]
-    bad += [w.lower() for w in os.environ.get("EXCLUDE_HOSTS", "").split() if w]
+    excluded = NEVER + [w.lower() for w in os.environ.get("EXCLUDE_HOSTS", "").split() if w]
+    bad += excluded
     skip = {"rf", "sj", "mt", "bl", (CFG.get("rf") or "").lower(), (CFG.get("sj") or "").lower(), str(doc.get("host", "")).lower()}
     configured = set(CFG["nodes"].split())
     cands = []
     for sock in doc.get("ssh_masters") or []:
+        if any(w in "/".join(str(sock).lower().split("/")[-2:]) for w in excluded):
+            continue  # judged on the name and its folder: node7.forbidden.sock would otherwise parse to plain "node7"
         n = node_from_socket(sock)
         if not n or n in skip or n in configured or any(w in n for w in bad) or n in cands:
             continue

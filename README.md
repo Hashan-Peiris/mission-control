@@ -117,6 +117,13 @@ After that you don't need to do anything else:
   ask the collector for fresh data right away (at most once every 4 minutes).
 - If a connection drops, the dashboard turns red and tells you to run your connection script. The next
   cycle picks the connection up again.
+- A compute-node connection your script opens on a login node should keep its socket in a node-local
+  folder, such as `/run/user/<uid>/` (mission control looks there first, then `/tmp`, then `~/.ssh`, and only
+  uses sockets you own whose name holds the node's name as a whole word). Your home is shared by all login
+  nodes, so a socket there looks dead from the other nodes, and an ssh run on one of them can delete it
+  while the connection itself keeps running. `/run/user/<uid>` lasts only while you have a session on that
+  login node; your connection script's own login connection normally keeps one open, and if it drops, run
+  the script again.
 - `dashboard.html` sits in the shared folder, so it syncs to your other devices.
 
 ## Message an agent from the dashboard
