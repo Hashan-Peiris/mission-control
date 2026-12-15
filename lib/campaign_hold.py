@@ -871,6 +871,112 @@ def explore_html(camp, doc):
                       "<p>You can also press <b>explore</b> on any ladder in the Ladders tab.</p>")))
 
 
+# A campaign read from a copy (for example a workspace mirrored to another cluster) can name an interpreter and run
+# folders that exist only on the original host. Two opt-in config.env keys fix that for the Explore panel only:
+#   CAMPAIGN_PYTHON="NAME=/abs/python ..."          the interpreter to use for campaign NAME (LD_LIBRARY_PATH is unset)
+#   CAMPAIGN_PATH_MAP="NAME=/old/prefix/>/new/prefix/ ..."  run-path prefix rewrites for NAME (repeat NAME= for more)
+# Unset for a campaign: its panel script is exactly what it was before these keys existed.
+_SAFE_PATH = re.compile(r"/[A-Za-z0-9._/+@%,=~-]{0,400}")
+
+
+def _per_campaign(key, name):
+    return [v for n, sep, v in (p.partition("=") for p in os.environ.get(key, "").split()) if sep and n == name]
+
+
+def campaign_python(name):
+    vals = _per_campaign("CAMPAIGN_PYTHON", name)
+    if not vals:
+        return ""
+    v = vals[-1]
+    if not _SAFE_PATH.fullmatch(v) or ".." in v or v.endswith("/"):
+        raise ValueError("CAMPAIGN_PYTHON for %s is not a plain absolute path" % name)
+    return v
+
+
+def campaign_path_map(name):
+    out = []
+    for v in _per_campaign("CAMPAIGN_PATH_MAP", name):
+        old, sep, new = v.partition(">")
+        if not (sep and _SAFE_PATH.fullmatch(old) and _SAFE_PATH.fullmatch(new) and ".." not in v
+                and old.endswith("/") == new.endswith("/") and old != new):
+            raise ValueError("CAMPAIGN_PATH_MAP for %s must be /old/prefix/>/new/prefix/ (absolute, both ending the same)" % name)
+        out.append((old, new))
+    return out
+
+
+# Prepended to PANEL_PY only when CAMPAIGN_PATH_MAP is set for the campaign: every string the ledger and the controller
+# hand to the panel that starts with an old prefix gets the new one (idempotent; nothing on disk is touched).
+PATH_MAP_PY = r'''import os as _mc_os, pathlib as _mc_pl
+_MC_MAP = [tuple(p.split(">", 1)) for p in _mc_os.environ.get("MC_PATH_MAP", "").split() if ">" in p]
+
+
+def _mc_m(o):
+    if isinstance(o, str):
+        for a, b in _MC_MAP:
+            if o.startswith(a) and not o.startswith(b):
+                return b + o[len(a):]
+        return o
+    if isinstance(o, _mc_pl.PurePath):
+        return type(o)(_mc_m(str(o)))
+    if isinstance(o, dict):
+        return {k: _mc_m(v) for k, v in o.items()}
+    if isinstance(o, list):
+        return [_mc_m(v) for v in o]
+    if isinstance(o, tuple) and not hasattr(o, "_fields"):
+        return tuple(_mc_m(v) for v in o)
+    if hasattr(o, "keys") and hasattr(o, "__getitem__"):  # sqlite3.Row and friends
+        return {k: _mc_m(o[k]) for k in o.keys()}
+    if hasattr(o, "__next__"):  # a generator of rows
+        return (_mc_m(v) for v in o)
+    return o
+
+
+class _McMapped:
+    def __init__(self, inner):
+        object.__setattr__(self, "_mc_inner", inner)
+
+    def __getattr__(self, n):
+        v = getattr(self._mc_inner, n)
+        if callable(v):
+            return lambda *a, **k: _mc_m(v(*a, **k))
+        return _mc_m(v)
+
+    def __setattr__(self, n, v):
+        setattr(self._mc_inner, n, v)
+
+
+def _mc_install():
+    from edrun import controller as _C, holdreview as _HR
+    K = _C.Controller
+
+    def wrap(f):
+        return lambda *a, **k: _mc_m(f(*a, **k))
+    if hasattr(_HR, "latest_readout"):
+        _HR.latest_readout = wrap(_HR.latest_readout)
+    load = K.load_config
+
+    def load_config(self, *a, **k):  # wraps this controller's own (bound) methods, whatever kind they are in the class
+        r = load(self, *a, **k)
+        try:
+            if not getattr(self, "_mc_wrapped", False):
+                for n in ("analysis_segments", "effective_ladder", "trial_state"):
+                    if hasattr(self, n):
+                        setattr(self, n, wrap(getattr(self, n)))
+                self._mc_wrapped = True
+            L = getattr(self, "L", None)
+            if L is not None and not isinstance(L, _McMapped):
+                self.L = _McMapped(L)
+        except AttributeError:
+            pass
+        return r
+    K.load_config = load_config
+
+
+if _MC_MAP:
+    _mc_install()
+'''
+
+
 # ------------------------------------------------------------------ the command sent to the campaign
 def panel_script(c, cluster, energy, trial):
     """Explore tab: the read-only bash script that builds one run's evidence panel on the campaign's host (prints one
@@ -879,16 +985,23 @@ def panel_script(c, cluster, energy, trial):
     if not (0 < cluster < 10 ** 6 and 0 <= energy < 10 ** 4 and 0 <= trial < 10 ** 8 and (energy or trial)):
         raise ValueError("cluster, energy or trial out of range")
     ws = shlex.quote(c["workspace"])
-    return "\n".join([
-        "cd %s || { echo 'campaign workspace not found' >&2; exit 4; }" % ws,
-        "CFG=campaign.toml",
-        "read_key() { grep -E \"^[[:space:]]*$1[[:space:]]*=\" \"$CFG\" | head -1 | sed -E \"s/^[^=]*= *[\\\"']([^\\\"']*)[\\\"'].*/\\1/\"; }",
-        'PY="$(read_key python)"; PYLIB="$(read_key python_lib)"',
-        '[ -x "$PY" ] || { echo "campaign interpreter not found" >&2; exit 5; }',
-        'export LD_LIBRARY_PATH="$PYLIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" PYTHONPATH="$PWD/code" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1',
+    py, pmap = campaign_python(c.get("name", "")), campaign_path_map(c.get("name", ""))
+    if py:
+        pick = ["PY=%s" % shlex.quote(py),
+                '[ -x "$PY" ] || { echo "CAMPAIGN_PYTHON interpreter not found on this host" >&2; exit 5; }',
+                'unset LD_LIBRARY_PATH PYTHONHOME; export PYTHONPATH="$PWD/code" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1']
+    else:
+        pick = ["CFG=campaign.toml",
+                "read_key() { grep -E \"^[[:space:]]*$1[[:space:]]*=\" \"$CFG\" | head -1 | sed -E \"s/^[^=]*= *[\\\"']([^\\\"']*)[\\\"'].*/\\1/\"; }",
+                'PY="$(read_key python)"; PYLIB="$(read_key python_lib)"',
+                '[ -x "$PY" ] || { echo "campaign interpreter not found" >&2; exit 5; }',
+                'export LD_LIBRARY_PATH="$PYLIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" PYTHONPATH="$PWD/code" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1']
+    if pmap:
+        pick.append("export MC_PATH_MAP=%s" % shlex.quote(" ".join("%s>%s" % p for p in pmap)))
+    return "\n".join(["cd %s || { echo 'campaign workspace not found' >&2; exit 4; }" % ws] + pick + [
         "export QT_QPA_PLATFORM=offscreen OVITO_THREAD_COUNT=2 OMP_NUM_THREADS=2",
         'nice -n 10 "$PY" -B - %d %d %d <<\'EXPLORE_PY\'' % (cluster, energy, trial),
-        PANEL_PY.rstrip("\n"),
+        (PATH_MAP_PY if pmap else "") + PANEL_PY.rstrip("\n"),
         "EXPLORE_PY", ""])
 
 

@@ -273,7 +273,9 @@ Each campaign gets a card on the overview, a pill in the top bar and a page, `ca
   it unset, every decision is refused.
 - **Explore**: pick any ladder and energy (or a trial number) to see the same evidence panel for any finished run. It
   runs a small read-only script on the campaign's host (it opens the ledger read-only and writes nothing), only when
-  you press Show; a panel is kept for 15 minutes. Every campaign in `campaigns.conf` may use it.
+  you press Show; a panel is kept for 15 minutes. Every campaign in `campaigns.conf` may use it. For a campaign read
+  from a copy on another cluster, `CAMPAIGN_PYTHON` names an interpreter that exists there and `CAMPAIGN_PATH_MAP`
+  rewrites the recorded run folders to the copy's (see `config.example.env`); both are off unless set.
 - **Compute**: GPU-hours over time, every running job by backend with its ladder and energy, jobs and ladders by state.
 - **Notes**: the supervisor's latest entries, the controller's issues and diagnostics (early-stop audit, protocol
   versions and deviations), protected runs, and the status and report files.
