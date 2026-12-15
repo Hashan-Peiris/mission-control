@@ -831,6 +831,16 @@ EOS
 
 # End a session: closes its tmux session (all terminals of its group), which stops the agent. Its conversation stays in
 # the agent's own logs (codex resume / claude --resume can pick it up again).
+# A held-ladder decision from a campaign page (count it, keep it held, drop it, withdraw, or check): lib/campaigns.py
+# checks the values and writes the script; it runs on the campaign's host through the same connection as its reads.
+campaign_review() {  # mctl campaign-review NAME CLUSTER ENERGY TRIAL DECISION NOTEFILE [CONFIRM]
+  local out host
+  out=$($PY "$MC_DIR/lib/mc.py" campaign-review "$@") || return 2
+  host=$(printf '%s\n' "$out" | head -n 1)
+  discover /dev/null
+  printf '%s\n' "$out" | tail -n +2 | run_node "$host" bash -s
+}
+
 end_session() {  # mctl end --goal NAME --confirm NAME
   local goal="" conf="" info node pane key notmux
   while [ $# -gt 0 ]; do case "$1" in --goal) goal="${2:-}"; shift 2 ;; --confirm) conf="${2:-}"; shift 2 ;; *) shift ;; esac; done
@@ -1056,6 +1066,7 @@ case "$cmd" in
     [ $rc -eq 0 ] && ! active_elsewhere && ( $PY "$MC_DIR/lib/mc.py" analyze > /dev/null 2>&1 & )
     exit $rc ;;
   end) end_session "$@" ;;
+  campaign-review) campaign_review "$@" ;;
   phone) phone ;;
   serve) MC_ARCHIVE_DIR="$ARCHIVE" MC_PORT="${WEB_PORT:-8765}" exec $PY "$MC_DIR/lib/server.py" ;;
   goals) $PY "$MC_DIR/lib/mc.py" goals ;;

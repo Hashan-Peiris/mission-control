@@ -266,6 +266,14 @@ Each campaign gets a card on the overview, a pill in the top bar and a page, `ca
   the target with a rough count of ladders needed at today's spread; a chart of every closed ladder's Ed; and how the
   mean and its half-width converge.
 - **Ladders**: every ladder with its trace (energies tried, coloured by outcome), filtered by state and species.
+- **Held** (when the controller has held ladders): each held run's evidence (collision close-up, recoil energy,
+  temperatures, readouts, checks) and a step-by-step decision: count it, keep it held, or drop it, with a note. The
+  decision runs the campaign's own `bin/ed review-hold` (or `exclude-hold`) on its host through your SSH connection,
+  as you. Only the one campaign named in `MC_REVIEW_TARGET` (config.env, `host:workspace`) may record decisions; with
+  it unset, every decision is refused.
+- **Explore**: pick any ladder and energy (or a trial number) to see the same evidence panel for any finished run. It
+  runs a small read-only script on the campaign's host (it opens the ledger read-only and writes nothing), only when
+  you press Show; a panel is kept for 15 minutes. Every campaign in `campaigns.conf` may use it.
 - **Compute**: GPU-hours over time, every running job by backend with its ladder and energy, jobs and ladders by state.
 - **Notes**: the supervisor's latest entries, the controller's issues and diagnostics (early-stop audit, protocol
   versions and deviations), protected runs, and the status and report files.

@@ -340,6 +340,113 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                                            " Telling the agent didn't work (%s); send it yourself if needed." % why)
         return {"ok": bool(res.get("ok")), "message": res.get("message") or "Done."}
 
+    def _campaign_review(self, req):
+        """A held-ladder decision from a campaign page (lib/campaign_hold.py): runs the campaign's own bin/ed review-hold (or
+        exclude-hold, or the read-only --check) on its host, as you, through mctl campaign-review. Every value is checked
+        again in lib/campaigns.py before anything is sent."""
+        from campaign_hold import DECISIONS
+
+        if not isinstance(req, dict):
+            return {"ok": False, "message": "The review request must identify a campaign and a trial."}
+        name = str(req.get("campaign") or "")
+        decision = str(req.get("decision") or "")
+        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$", name) or decision not in DECISIONS:
+            return {"ok": False, "message": "That request isn't one the page offers."}
+        login = self.headers.get("Tailscale-User-Login", "").lower()
+        if decision != "check" and login and login != (tailscale().get("login") or "").lower():
+            return {"ok": False, "message": "Only the dashboard owner can record a scientific decision."}
+        cluster, energy, trial = (req.get(k) for k in ("cluster", "energy", "trial"))
+        if any(type(v) is not int for v in (cluster, energy, trial)):
+            return {"ok": False, "message": "The cluster, energy and trial must be whole numbers."}
+        note, confirm = str(req.get("note") or "").strip(), str(req.get("confirm") or "").strip()
+        if decision != "check" and not 20 <= len(note) <= 2000:
+            return {"ok": False, "message": "Write a note of at least 20 characters (at most 2,000)."}
+        panel_key = str(req.get("panel_key") or "")
+        if decision == "admit" and not re.fullmatch(r"[0-9a-f]{64}", panel_key):
+            return {"ok": False, "message": "Refresh the trajectory panel before counting this trial."}
+        if decision == "exclude" and confirm != "c%05d" % cluster:
+            return {"ok": False, "message": "Type the cluster name exactly to confirm dropping it."}
+        with tempfile.NamedTemporaryFile("w", delete=False, dir=ARCHIVE, prefix="review-", suffix=".txt", encoding="utf-8") as fh:
+            fh.write(note)
+            tmp = fh.name
+        try:
+            rc, out, err = self._mctl(["campaign-review", name, str(cluster), str(energy), str(trial), decision, tmp, confirm, panel_key], timeout=200)
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        self._log({"campaign_review": name, "cluster": cluster, "energy": energy, "trial": trial, "decision": decision,
+                   "rc": rc, "note": note[:2000]})
+        text = (out or "").strip()
+        msg = (err.strip().splitlines() or [""])[-1] or (text.splitlines() or [""])[-1]
+        if decision == "check":
+            try:
+                j = json.loads(text)
+                good = "can be counted now" if j.get("eligible") else "cannot be counted yet"
+                message = j.get("decision_blocker") or "Checked just now on the campaign's host: it %s." % good
+                return {"ok": rc == 0, "message": message, "checks": j.get("checks") or []}
+            except ValueError:
+                return {"ok": False, "message": msg or "The check did not answer.", "output": (text + "\n" + err)[-3000:]}
+        if rc == 0:
+            try:   # ask the collector to read this campaign again at its next cycle, and to run one soon
+                with open(os.path.join(MC_DIR, "state", "campaigns", name + ".reread"), "w") as fh:
+                    fh.write(time.strftime("%Y-%m-%d %H:%M:%S"))
+            except OSError:
+                pass
+            self._check_back(240)
+            return {"ok": True, "message": (text.splitlines() or ["Recorded."])[-1], "output": text[-3000:]}
+        return {"ok": False, "message": msg or "It did not work (code %d)." % rc, "output": (text + "\n" + err)[-3000:]}
+
+    def _campaign_trial(self, req):
+        """The Explore tab (lib/campaign_hold.explore_html): build any finished run's evidence panel on the campaign's host,
+        read-only, through mctl campaign-review with the "panel" action, and return it as HTML. Panels are kept 15 min."""
+        import campaign_hold as HOLD
+
+        if not isinstance(req, dict):
+            return {"ok": False, "message": "Pick a ladder and an energy or a trial."}
+        name = str(req.get("campaign") or "")
+        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$", name):
+            return {"ok": False, "message": "That campaign name isn't one the page offers."}
+        try:
+            cluster, energy, trial = (int(req.get(k) or 0) for k in ("cluster", "energy", "trial"))
+        except (TypeError, ValueError):
+            return {"ok": False, "message": "The ladder, energy and trial must be whole numbers."}
+        if not (0 < cluster < 10 ** 6 and 0 <= energy < 10 ** 4 and 0 <= trial < 10 ** 8 and (energy or trial)):
+            return {"ok": False, "message": "Pick a ladder and an energy, or type a trial number."}
+        folder = os.path.join(ARCHIVE, "trial_panels")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "%s_c%05d_e%d_t%d.json" % (name, cluster, energy, trial))
+        panel, cached = None, False
+        if not req.get("fresh"):
+            try:
+                if time.time() - os.path.getmtime(path) < 900:
+                    with open(path, encoding="utf-8") as fh:
+                        panel, cached = json.load(fh), True
+            except (OSError, ValueError):
+                panel = None
+        if panel is None:
+            rc, out, err = self._mctl(["campaign-review", name, str(cluster), str(energy), str(trial), "panel", "-"], timeout=200)
+            lines = [x for x in (out or "").splitlines() if x.startswith("EXPLORE_JSON ")]
+            if not lines:
+                msg = (err.strip().splitlines() or [""])[-1] or "The campaign's host did not answer (code %d)." % rc
+                return {"ok": False, "message": msg[-400:]}
+            try:
+                panel = json.loads(lines[-1][len("EXPLORE_JSON "):])
+            except ValueError:
+                return {"ok": False, "message": "The panel answer could not be read."}
+            if not panel.get("error"):
+                try:
+                    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+                        json.dump(panel, fh)
+                    os.replace(path + ".tmp", path)
+                except OSError:
+                    pass
+        self._log({"campaign_trial": name, "cluster": cluster, "energy": energy, "trial": trial, "cached": cached,
+                   "error": (panel.get("error") or "")[:200]})
+        return {"ok": not panel.get("error"), "html": HOLD.trial_html(name, panel), "message": panel.get("error") or "",
+                "cached": cached}
+
     def _collect_now(self):
         """The refresh button: wake the collector for a cycle now (only on the machine that collects, at most once a minute)."""
         host, t = self._collector()
@@ -420,7 +527,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         _ROUTE.note = ""
         if path == "/api/relay":
             return self._relay_in()
-        if path not in ("/api/send", "/api/collect", "/api/launch", "/api/key", "/api/end", "/api/answer", "/api/contract"):
+        if path not in ("/api/send", "/api/collect", "/api/launch", "/api/key", "/api/end", "/api/answer", "/api/contract",
+                        "/api/campaign-review", "/api/campaign-trial"):
             return self._reply(404, "not found", "text/plain")
         origin = self.headers.get("Origin", "").lower()
         if (self.headers.get("Host", "").lower() not in self._allowed_hosts() or not self._remote_ok()
@@ -440,6 +548,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(200, self._session_action(path, req))
         if path == "/api/contract":
             return self._json(200, self._contract(req))
+        if path == "/api/campaign-review":
+            return self._json(200, self._campaign_review(req))
+        if path == "/api/campaign-trial":
+            return self._json(200, self._campaign_trial(req))
         key, text, force = str(req.get("key") or ""), str(req.get("text") or ""), bool(req.get("force"))
         if not re.match(r"^[A-Za-z0-9_.\-]{1,120}$", key):
             return self._json(400, {"ok": False, "message": "Unknown session."})

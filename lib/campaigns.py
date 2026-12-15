@@ -23,6 +23,9 @@ import re
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import campaign_hold as HOLD  # noqa: E402  (v10 held ladders: evidence and decisions)
+
 MC_DIR = os.environ.get("MC_DIR") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONF = os.path.join(MC_DIR, "campaigns.conf")
 CDIR = os.path.join(MC_DIR, "state", "campaigns")
@@ -117,6 +120,11 @@ def due(c, now=None):
     m = fetch_meta(c["name"])
     if not m.get("t"):
         return True
+    try:   # a decision was just sent from the page (server.py writes <name>.reread): read it on the next collection
+        if os.path.getmtime(os.path.join(CDIR, c["name"] + ".reread")) > float(m["t"]):
+            return True
+    except OSError:
+        pass
     wait = c["every"] * 60 if m.get("ok") else min(c["every"], 10) * 60   # a failed read is retried sooner
     return now - float(m["t"]) >= wait - 45
 
@@ -128,6 +136,38 @@ def cmd_plan():
         if due(c):
             stdin, argv = command(c)
             print("\t".join([c["name"], c["host"], stdin] + argv))
+
+
+def cmd_review(args):
+    """For mctl campaign-review NAME CLUSTER ENERGY TRIAL DECISION NOTEFILE [CONFIRM]: prints the campaign's host on the
+    first line, then the script to run there (lib/campaign_hold.review_script checks every value)."""
+    if len(args) < 6:
+        sys.stderr.write("usage: mctl campaign-review NAME CLUSTER ENERGY TRIAL DECISION NOTEFILE [CONFIRM]\n")
+        return 2
+    name, cluster, energy, trial, decision, notefile = args[:6]
+    confirm = args[6] if len(args) > 6 else ""
+    panel_key = args[7] if len(args) > 7 else ""
+    c = next((x for x in registry()[0] if x["name"] == name), None)
+    if c is None:
+        sys.stderr.write("No campaign named %s in campaigns.conf.\n" % name)
+        return 2
+    # A registered reader can still be a different campaign or host. Only one explicit destination is authorized for
+    # the scientific review command: MC_REVIEW_TARGET (config.env), as host:workspace. Unset or empty: every decision
+    # is refused. The Explore tab's "panel" action is read-only (it records nothing), so every campaign in
+    # campaigns.conf may use it (Hashan Peiris, 2026-12-15).
+    target = os.environ.get("MC_REVIEW_TARGET", "").strip().rstrip("/")
+    if decision != "panel" and (not target or "%s:%s" % (c["host"], c["workspace"]) != target):
+        sys.stderr.write("Held decisions are allowed only for the campaign set in MC_REVIEW_TARGET; this campaign is read-only here. "
+                         "Explore still works.\n")
+        return 2
+    try:
+        note = open(notefile, encoding="utf-8").read() if notefile and notefile != "-" else ""
+        script = HOLD.review_script(c, cluster, energy, trial, decision, note, confirm, panel_key)
+    except (OSError, ValueError) as e:
+        sys.stderr.write("%s\n" % e)
+        return 2
+    sys.stdout.write(c["host"] + "\n" + script)
+    return 0
 
 
 def _clean_err(text):
@@ -280,7 +320,8 @@ def species_rows(doc, look):
         hw_c = (boot[1] - boot[0]) / 2.0 if boot else None
         target = look.get("hw")
         need = None
-        n = len(p.get("ed_values_eV") or [])
+        run = p.get("running_mean") or []
+        n = run[-1]["n"] if run else 0
         if hw_c and target and n:
             need = int(math.ceil(n * (hw_c / float(target)) ** 2))
         ids = p.get("look_ids") or []
@@ -296,7 +337,10 @@ def species_rows(doc, look):
                      "mean": p.get("mean_eV"), "t95": p.get("t95_halfwidth_eV"), "boot": boot, "hw": hw_c, "n": n, "need": need,
                      "values": [v for v in p.get("ed_values_eV") or [] if isinstance(v, (int, float))],
                      "held": [{"id": l.get("id"), "lower": l.get("lower")} for l in lad if l.get("species") == name and l.get("outcome") == "HOLD"],
-                     "running_mean": p.get("running_mean") or [], "stat_holds": sts.get("holds") or [],
+                     "running_mean": p.get("running_mean") or [], "running_mean_curve": p.get("running_mean_curve") or [],
+                     "stat_holds": sts.get("holds") or [],
+                     "pmean": p.get("provisional_mean_eV"), "phw": p.get("provisional_t95_halfwidth_eV"),
+                     "left_out": p.get("left_out") or [],
                      "complete": sts.get("complete_uncensored")})
     return rows
 
@@ -331,14 +375,26 @@ def health(c, doc, meta, M):
         items.append(("red" if age > 4 * STALE_MIN * 60 else "amber", "Controller heartbeat %s old" % M.dur(age),
                       "status.json was last written at %s, %s before the campaign was read. The controller may have stopped (pid %s)."
                       % (M.hm(hb), M.dur(age), st.get("controller_pid") or "?")))
-    holds = []
+    holds, auto = [], []
     for sp, s in (((st.get("statistics") or {}).get("species")) or {}).items():
         for h in s.get("holds") or []:
-            holds.append("%s %s at %s eV (%s)" % (sp, h.get("cluster_id"), h.get("energy_eV"), state_word(h.get("reason"))))
+            # The controller (v10) adds "plain" (the reason in plain words) and "automatic" (the controller itself is
+            # finishing the evidence or applying a recorded review rule; nothing is needed from you yet).
+            if h.get("plain"):
+                text = "%s %s at %s eV: %s" % (sp, h.get("cluster_id"), h.get("energy_eV"), str(h["plain"]).strip())
+            else:
+                text = "%s %s at %s eV (%s)." % (sp, h.get("cluster_id"), h.get("energy_eV"), state_word(h.get("reason")))
+            if h.get("needs_person", not h.get("automatic")):
+                holds.append(text)
+            elif h.get("automatic"):
+                auto.append(text)
     if holds:
         look = look_info(st, doc.get("look_target_per_species"))
         items.append(("amber", "%d held ladder%s need%s a decision" % (len(holds), "" if len(holds) == 1 else "s", "s" if len(holds) == 1 else ""),
-                      "; ".join(holds[:6]) + (". The stopping rule pauses at a look while holds are open." if look.get("on_hold") == "pause" else ".")))
+                      " ".join(holds[:6]) + (" The stopping rule pauses at a stopping check while holds are open." if look.get("on_hold") == "pause" else "")))
+    if auto:
+        items.append(("info", "%d held ladder%s being checked automatically" % (len(auto), " is" if len(auto) == 1 else "s are"),
+                      " ".join(auto[:6])))
     aud = (st.get("outcome_diagnostics") or {}).get("early_stop_audit") or {}
     if aud.get("misses") or aud.get("qualified_misses"):
         items.append(("amber", "Early-stop audit: %s miss%s" % (aud.get("misses") or aud.get("qualified_misses"), "" if (aud.get("misses") or 0) == 1 else "es"),
@@ -415,8 +471,10 @@ def cells_html(r, M, small=False):
 
 
 def ed_text(r):
+    if r["mean"] is None and r.get("pmean") is not None:
+        return "%s eV provisional (%d left out)" % (fnum(r["pmean"]), len(r.get("left_out") or []))
     if r["mean"] is None:
-        return "no closed ladder yet"
+        return "mean unavailable"
     hw = (" ±%s" % fnum(r["hw"])) if r["hw"] is not None else ""
     return "%s%s eV" % (fnum(r["mean"]), hw)
 
@@ -529,6 +587,10 @@ def ed_chart(rows, M, W=480):
         if r["mean"] is not None:
             o.append('<line x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f" class="mean"><title>%s mean %s eV</title></line>' % (
                 X(r["mean"]), X(r["mean"]), y - 13, y + 13, M.esc(r["name"]), fnum(r["mean"])))
+        elif r.get("pmean") is not None:   # v10: a held ladder is left out; dashed so the hold stays visible
+            o.append('<line x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f" class="mean pmean"><title>%s provisional mean %s eV: %d ladder(s) '
+                     'left out (held or not yet a single value)</title></line>' % (
+                         X(r["pmean"]), X(r["pmean"]), y - 13, y + 13, M.esc(r["name"]), fnum(r["pmean"]), len(r.get("left_out") or [])))
     o.append("</svg>")
     return "".join(o)
 
@@ -599,13 +661,16 @@ def line_chart(series, M, W=480, H=210, ylab="", ylog=False, hline=None, hlabel=
     return "".join(o)
 
 
-def conv_chart(rows, M, W=480, target=None, xkey="n", xlab="ladders closed", uid="c", ph=None):
+def conv_chart(rows, M, W=480, target=None, xkey="closed_n", xlab="ladders closed", uid="c", ph=None):
     """Convergence, one panel per species on the same eV scale: running mean (line), its descriptive t-based 95% interval
     (band), the current mean (dashed), the target half-width around it (green), and the controller's 95% interval now
     (bracket at the right). The band before 4 ladders is clipped to the panel (at n = 2 the t interval is huge)."""
     ser = []
     for r in rows:
-        pts = [p for p in r["running_mean"] if isinstance(p.get(xkey), (int, float)) and isinstance(p.get("mean"), (int, float))]
+        trace = r.get("running_mean_curve") or r["running_mean"]
+        if xkey == "closed_n":
+            trace = [dict(p, closed_n=p.get("closed_n", p.get("n"))) for p in trace]
+        pts = [p for p in trace if isinstance(p.get(xkey), (int, float)) and isinstance(p.get("mean"), (int, float))]
         ser.append((r, pts))
     if not any(len(p) >= 2 for _, p in ser):
         return ""
@@ -657,10 +722,18 @@ def conv_chart(rows, M, W=480, target=None, xkey="n", xlab="ladders closed", uid
             dn = " ".join("%.1f,%.1f" % (X(p[xkey]), Y(p["mean"] - p["hw"])) for p in reversed(band))
             g.append('<polygon points="%s %s" class="cband" style="fill:%s"/>' % (up, dn, r["color"]))
         g.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" class="cmean"/>' % (L, W - R, Y(cur), Y(cur)))
-        d = " ".join("%s%.1f,%.1f" % ("M" if i == 0 else "L", X(p[xkey]), Y(p["mean"])) for i, p in enumerate(pts))
-        g.append('<path d="%s" class="ln" style="stroke:%s"/>' % (d, r["color"]))
+        # v10: points after a left-out (held) ladder are provisional: that part of the line is dashed, its dots hollow
+        solid = [p for p in pts if not p.get("provisional")]
+        dashed = ([solid[-1]] if solid else []) + [p for p in pts if p.get("provisional")]
+        for part, extra in ((solid, ""), (dashed, ";stroke-dasharray:6 4")):
+            if len(part) >= 2:
+                d = " ".join("%s%.1f,%.1f" % ("M" if i == 0 else "L", X(p[xkey]), Y(p["mean"])) for i, p in enumerate(part))
+                g.append('<path d="%s" class="ln" style="stroke:%s%s"/>' % (d, r["color"], extra))
         if len(pts) <= 60:
-            g.extend('<circle cx="%.1f" cy="%.1f" r="2.4" style="fill:%s"/>' % (X(p[xkey]), Y(p["mean"]), r["color"]) for p in pts)
+            g.extend(('<circle cx="%.1f" cy="%.1f" r="2.6" style="fill:var(--card);stroke:%s;stroke-width:1.4"><title>provisional: %d '
+                      'ladder(s) left out</title></circle>' % (X(p[xkey]), Y(p["mean"]), r["color"], p.get("left_out") or 1))
+                     if p.get("provisional") else
+                     '<circle cx="%.1f" cy="%.1f" r="2.4" style="fill:%s"/>' % (X(p[xkey]), Y(p["mean"]), r["color"]) for p in pts)
         g.append("</g>")
         o.extend(g)
         if r["boot"]:   # the controller's interval now, beside the last point
@@ -670,11 +743,12 @@ def conv_chart(rows, M, W=480, target=None, xkey="n", xlab="ladders closed", uid
                          bx, bx, max(top, Y(r["boot"][1])), min(top + PH, Y(r["boot"][0])), bx - 3, bx + 3, max(top, Y(r["boot"][1])),
                          max(top, Y(r["boot"][1])), bx - 3, bx + 3, min(top + PH, Y(r["boot"][0])), min(top + PH, Y(r["boot"][0])),
                          fnum(r["boot"][0]), fnum(r["boot"][1])))
-        o.append('<text x="%d" y="%.1f" class="cml">%s eV</text>' % (W - R + 16, Y(cur) + 4, fnum(cur)))
+        o.append('<text x="%d" y="%.1f" class="cml">%s eV%s</text>' % (W - R + 16, Y(cur) + 4, fnum(cur),
+                                                                       "*" if pts[-1].get("provisional") else ""))
         o.append('<text x="%d" y="%d" class="sl" style="fill:%s">%s</text>' % (L + 6, top + 15, r["color"], M.esc(r["name"])))
         last_hw = pts[-1].get("hw")
         o.append('<text x="%d" y="%d" class="tk" text-anchor="end">n = %d%s</text>' % (
-            W - R - 6, top + 14, pts[-1][xkey], (" \u00b7 t \u00b1%s" % fnum(last_hw)) if last_hw else ""))
+            W - R - 6, top + 14, pts[-1]["n"], (" \u00b7 t \u00b1%s" % fnum(last_hw)) if last_hw else ""))
     for t in xt:
         o.append('<text x="%.1f" y="%d" class="tk" text-anchor="middle">%s</text>' % (X(t), H - B + 15, tick_label(t, max(1, xstep))))
     o.append('<text x="%d" y="%d" class="al" text-anchor="end">%s</text>' % (W - R, H - 2, M.esc(xlab)))
@@ -759,7 +833,7 @@ def alloy_chart(rows, M, W=480, target=None, uid="c", xlab="directions completed
     if len(pts) < 2:
         return ""
     fake = {"name": "All species", "color": "var(--fg)", "running_mean": pts, "boot": None}
-    svg = conv_chart([fake], M, W=W, target=target, xlab=xlab, uid=uid + "-all", ph=170 if W >= 500 else 160)
+    svg = conv_chart([fake], M, W=W, target=target, xkey="n", xlab=xlab, uid=uid + "-all", ph=170 if W >= 500 else 160)
     return svg.replace(">Running mean Ed (eV)</text>", ">Alloy-average Ed (eV)</text>", 1)
 
 
@@ -809,10 +883,13 @@ def ladder_rows(doc, rows, M):
         role = ' <span class="kind">gate</span>' if l.get("role") == "gate" else ""
         if grp == "prep" and not l.get("trace"):
             word = "being prepared (%s)" % word
+        last_e = [m.group(1) for tok in (l.get("trace") or "").split() if "\u2026" not in tok and (m := re.match(r"(\d+)", tok))]
+        explore = ('<a class="x-link" href="#explore" data-xc="%d" data-xe="%s" title="Open this ladder in the Explore tab">explore</a>' % (
+            cid, M.esc(str(l.get("lower") or last_e[-1]))) if last_e and isinstance(cid, int) else "")
         o.append('<div class="lrow2 g-%s" data-st="%s" data-sp="%s"><div class="lh2"><b class="mono">c%05d</b><span class="spn" style="--c:%s">%s</span>'
-                 '<span class="lw %s">%s</span>%s<span class="mut small">%s</span></div>%s</div>' % (
+                 '<span class="lw %s">%s</span>%s<span class="mut small">%s</span>%s</div>%s</div>' % (
                      grp, grp, M.esc(l.get("species")), cid if isinstance(cid, int) else 0, col.get(l.get("species"), "var(--slate)"),
-                     M.esc(l.get("species")), grp, M.esc(word), role, M.esc(when),
+                     M.esc(l.get("species")), grp, M.esc(word), role, M.esc(when), explore,
                      ('<div class="ltr mono">%s</div>' % trace_html(l.get("trace"), M)) if l.get("trace") else ""))
     return "".join(o), {g: sum(1 for x in out if x[3] == g) for g in ("open", "held", "closed", "prep")}
 
@@ -870,17 +947,24 @@ def page_html(v, nav, collected, M):
         return "".join(o)
     lad_html, counts = ladder_rows(doc, rows, M)
     nrun = sum(x for x in (doc.get("running_by_backend") or {}).values() if isinstance(x, (int, float)))
-    tabs = [("overview", "Overview", ""), ("ladders", "Ladders", str(len(doc.get("ladders") or []))),
-            ("compute", "Compute", str(nrun) if nrun else ""), ("notes", "Notes", "")]
+    held = (((doc.get("status") or {}).get("hold_review") or {}).get("holds") or [])
+    tabs = [("overview", "Overview", ""), ("ladders", "Ladders", str(len(doc.get("ladders") or [])))]
+    if held or ((doc.get("status") or {}).get("hold_review") or {}).get("records"):
+        need = HOLD.needs_count(doc)
+        tabs.append(("held", "Held", ("%d need you" % need) if need else str(len(held)) if held else ""))
+    tabs += [("explore", "Explore", ""), ("compute", "Compute", str(nrun) if nrun else ""), ("notes", "Notes", "")]
     o.append('<nav class="ctabs" role="tablist" aria-label="Campaign views">%s</nav>' % "".join(
         '<a id="tab-%s" href="#%s" role="tab" aria-controls="%s" aria-selected="%s"%s>%s%s</a>' % (
             k, k, k, "true" if k == "overview" else "false", ' class="on"' if k == "overview" else ' tabindex="-1"', lab,
             (' <span class="tn2">%s</span>' % n) if n else "") for k, lab, n in tabs))
-    panels = (("overview", overview_html(v, doc, M)), ("ladders", ladders_html(doc, rows, lad_html, counts, M)),
-              ("compute", compute_html(doc, rows, M)), ("notes", notes_html(doc, c, M)))
+    bodies = {"overview": lambda: overview_html(v, doc, M), "ladders": lambda: ladders_html(doc, rows, lad_html, counts, M),
+              "held": lambda: HOLD.held_html(c["name"], doc), "explore": lambda: HOLD.explore_html(c["name"], doc),
+              "compute": lambda: compute_html(doc, rows, M),
+              "notes": lambda: notes_html(doc, c, M)}
+    panels = [(k, bodies[k]()) for k, _, _ in tabs]
     o.extend('<div id="%s" data-tab="%s" role="tabpanel" aria-labelledby="tab-%s" tabindex="0"%s>%s</div>' % (
         k, k, k, "" if k == "overview" else " hidden", body) for k, body in panels)
-    o.append(foot_html(c, M) + "</main>%s%s%s%s</body></html>" % (M.HIDE_JS, M.REFRESH_JS, M.TOOLS_JS, CAMP_JS))
+    o.append(foot_html(c, M) + "</main>%s%s%s%s%s</body></html>" % (M.HIDE_JS, M.REFRESH_JS, M.TOOLS_JS, CAMP_JS, HOLD.JS))
     return "".join(o)
 
 
@@ -937,8 +1021,14 @@ def overview_html(v, doc, M):
             if r["t95"] is not None:
                 ivs.append('<span class="mut" title="Descriptive t-based 95%% half-width of the mean (not the stopping rule)">t 95%%: ±%s</span>' % fnum(r["t95"]))
             ed += '<div class="small">%s</div>' % " · ".join(ivs)
+        elif r.get("pmean") is not None:   # v10: a held ladder is left out of this mean until it is decided
+            held = sum(1 for x in r.get("left_out") or [] if x.get("outcome") == "HOLD")
+            ed = ('<b><i>%s eV</i></b> <span class="mut">provisional mean of %d point-valued ladders</span>'
+                  '<div class="small mut">%d ladder%s left out%s%s</div>' % (fnum(r["pmean"]), r["n"], len(r["left_out"]), "" if len(r["left_out"]) == 1 else "s",
+                                                         (" (%d held)" % held) if held else "",
+                                                         (" · t 95%%: ±%s" % fnum(r["phw"])) if r.get("phw") is not None else ""))
         else:
-            ed = '<span class="mut">no closed ladder yet</span>'
+            ed = '<span class="mut">mean unavailable</span>'
         meter = ""
         if r["hw"] is not None and lk.get("hw"):
             frac = min(1.0, float(lk["hw"]) / r["hw"]) if r["hw"] > 0 else 1.0
@@ -963,12 +1053,15 @@ def overview_html(v, doc, M):
     if conv:
         o.append('<section class="card"%s><h2>Convergence <span class="h2n">mean Ed after each closed ladder, in closing order</span></h2>%s'
                  '<div class="lgd small mut"><span><i class="lgd-ln"></i>running mean</span><span><i class="lgd-cband"></i>t-based 95%% interval (descriptive)</span>'
-                 '<span><i class="lgd-cmean"></i>current mean</span>%s<span><i class="lgd-cbr"></i>controller 95%% interval now (stopping rule)</span></div>'
+                 '<span><i class="lgd-cmean"></i>current mean</span>%s<span><i class="lgd-cbr"></i>controller 95%% interval now (stopping rule)</span>%s</div>'
                  '<p class="small mut">Every panel uses the same eV scale, so the band widths compare across species. Before 4 ladders the t interval is '
                  'very wide and is cut at the panel edge. Energies sit on a 2 eV grid and a ladder positive at the 10 eV floor counts as 10 eV, so both '
-                 'intervals are approximate at small n.</p></section>' % (
+                 'intervals are approximate at small n.%s</p></section>' % (
                      M.sec("c", "convergence", "Convergence"), conv,
-                     ('<span><i class="lgd-tz"></i>target \u00b1%s eV around the current mean</span>' % fnum(lk["hw"])) if lk.get("hw") else ""))
+                     ('<span><i class="lgd-tz"></i>target \u00b1%s eV around the current mean</span>' % fnum(lk["hw"])) if lk.get("hw") else "",
+                     ('<span><i class="lgd-pln"></i>provisional (*): one or more ladders have no usable point onset</span>'
+                      if any(r.get("left_out") for r in rows) else ""),
+                     (" " + M.esc(str(((st.get("subfloor") or {}).get("plain")) or "").strip())) if (st.get("subfloor") or {}).get("plain") else ""))
     if alloy:
         o.append('<section class="card"%s><h2>Alloy average <span class="h2n">equal weight per species</span></h2>%s'
                  '<p class="small mut">%sThe line is the mean of the '
@@ -1199,6 +1292,8 @@ show(cur());filt();
 })();
 </script>"""
 
+CSS += """.ch .pmean{stroke-dasharray:4 3}.lgd-pln{width:16px;border-top:2px dashed var(--mut)}
+""" + HOLD.CSS
 CAMP_CSS, CAMP_JS = CSS, JS
 
 
