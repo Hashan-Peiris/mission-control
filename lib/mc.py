@@ -4615,8 +4615,9 @@ PRIVATE_IP = re.compile(r"^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)")
 
 
 def node_from_socket(path):
-    """Host name in a shared-connection socket path such as ~/.ssh/mypc-shared/node7-reconnected.sock."""
-    if not re.search(r"(/\.ssh/([^/]+/)?|^/tmp/([^/]+/)?)[^/]+$", path or ""):
+    """Host name in a shared-connection socket path such as /run/user/<uid>/mypc-shared/node7-reconnected.sock
+    or ~/.ssh/mypc-shared/node7-reconnected.sock."""
+    if not re.search(r"(/\.ssh/([^/]+/)?|^/tmp/([^/]+/)?|^/run/user/[0-9]+/([^/]+/)?)[^/]+$", path or ""):
         return None  # only where mission control's nested route looks for sockets
     b = os.path.basename(path).lower()
     for suf in ("-reconnected.sock", ".sock", ".socket", ".ctl"):
